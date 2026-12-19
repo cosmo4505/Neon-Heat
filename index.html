@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#04050b">
+  <meta name="description" content="NEON HEAT — an endless top-down neon getaway driving game.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>NEON HEAT</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="game" aria-label="NEON HEAT game canvas"></canvas>
+
+  <!-- Live HUD -->
+  <div id="hud" class="hud hidden">
+    <div class="hud-block hud-score">
+      <div class="label">SCORE</div>
+      <div id="score" class="value">0</div>
+      <div id="drift" class="drift"></div>
+    </div>
+    <div class="hud-block hud-heat">
+      <div class="label">HEAT</div>
+      <div id="stars" class="stars"></div>
+    </div>
+    <div class="hud-block hud-right">
+      <div class="label">ARMOR</div>
+      <div id="armor" class="armor"><span></span><span></span><span></span></div>
+      <div id="gadget" class="gadget" title="Active power-up">
+        <div class="gadget-icon"></div>
+        <div class="gadget-info">
+          <div class="gadget-name"></div>
+          <div class="gadget-pips"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button id="muteBtn" class="mute-btn" aria-label="Mute sound" title="Mute / Unmute (M)"></button>
+
+  <!-- Mobile power-up button -->
+  <button id="powerBtn" class="power-btn hidden" aria-label="Use power-up">
+    <span class="power-icon"></span>
+    <span class="power-count"></span>
+  </button>
+
+  <div id="banner" class="banner"></div>
+  <div id="flash" class="flash"></div>
+
+  <!-- Start screen -->
+  <div id="startScreen" class="screen">
+    <div class="panel">
+      <h1 class="title"><span class="t1">NEON</span><span class="t2">HEAT</span></h1>
+      <p class="tagline">Endless midnight getaway</p>
+      <button id="districtBtn" class="chip" aria-label="Change district">DISTRICT: <b id="districtName">MIDTOWN</b> ▸</button>
+      <button id="playBtn" class="btn">PLAY</button>
+      <p id="controlHint" class="hint">A/D or ←/→ to steer · SPACE to fire your power-up</p>
+      <p class="best">HIGH SCORE <span id="bestStart">0</span></p>
+    </div>
+  </div>
+
+  <!-- Game over screen -->
+  <div id="overScreen" class="screen hidden">
+    <div class="panel">
+      <h2 class="over-title">WRECKED</h2>
+      <p id="overReason" class="reason"></p>
+      <div class="stats">
+        <div class="stat"><span>FINAL SCORE</span><b id="finalScore">0</b></div>
+        <div class="stat"><span>WRECKED COPS</span><b id="finalWrecked">0</b></div>
+        <div class="stat"><span>HIGH SCORE</span><b id="finalBest">0</b></div>
+      </div>
+      <div id="newBest" class="new-best hidden">NEW HIGH SCORE!</div>
+      <button id="restartBtn" class="btn">RESTART</button>
+      <p class="hint small" id="restartHint">Press ENTER or R to restart</p>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
