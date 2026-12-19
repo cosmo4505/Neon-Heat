@@ -234,6 +234,12 @@ const EMP_STALL = 3.0;
 const OIL_LIFE = 9;
 const SKID_LIFE = 3.5;
 const MAX_CHARGES = 3;
+const MAX_ARMOR = 3;
+const CORNER_POINTS = 15;  // clean 90° turn at an intersection
+const EMP_POINTS = 75;      // per moving cop stalled
+const OIL_POINTS = 100;     // per cop spun out (a crash afterwards still pays the wreck bonus)
+const REPAIR_FIRST = 30;    // seconds before the first armor repair can appear
+const REPAIR_EVERY = [35, 50]; // then a random gap in this range (only while armor is missing)
 const CORNER_SPEED = 190;   // holding a turn eases off to this: ~40-unit turn radius
 const ASSIST_ANGLE = 0.26;  // ~15°: with no input, the nose eases onto the nearest road axis
 const COP_SEP = 90;         // cops steer apart inside this distance
@@ -243,7 +249,7 @@ const ORB_INTERVAL = [7, 6, 5, 4.5, 4]; // seconds between street orbs, per heat
 // Heat levels 1..5
 const HEAT = [
   null,
-  { at: 0,   maxCops: 2, copSpeed: 212, spawnEvery: 4.0, swat: 0,    roadblockEvery: 0 },
+  { at: 0,   maxCops: 3, copSpeed: 222, spawnEvery: 3.4, swat: 0,    roadblockEvery: 0 },
   { at: 20,  maxCops: 3, copSpeed: 228, spawnEvery: 3.2, swat: 0,    roadblockEvery: 20 },
   { at: 45,  maxCops: 5, copSpeed: 242, spawnEvery: 2.6, swat: 0.25, roadblockEvery: 15 },
   { at: 105, maxCops: 7, copSpeed: 256, spawnEvery: 2.0, swat: 0.35, roadblockEvery: 11 },
@@ -258,13 +264,14 @@ const GADGETS = {
   emp: { name: 'EMP PULSE', color: '#20e3ff', glow: 'cyan',
     svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="6.4"/><circle cx="12" cy="12" r="10.2" stroke-dasharray="3 2.4"/></svg>' },
 };
-const ORB_COLORS = { charge: '#7dffb0', nitro: '#ff7a1a', oil: '#b26bff', emp: '#20e3ff' };
-const ORB_GLOW = { charge: 'green', nitro: 'orange', oil: 'purple', emp: 'cyan' };
-const ORB_LABEL = { charge: '+1 CHARGE', nitro: 'NITRO', oil: 'OIL SLICK', emp: 'EMP' };
+const ORB_COLORS = { charge: '#7dffb0', nitro: '#ff7a1a', oil: '#b26bff', emp: '#20e3ff', repair: '#ff4d6d' };
+const ORB_GLOW = { charge: 'green', nitro: 'orange', oil: 'purple', emp: 'cyan', repair: 'red' };
+const ORB_LABEL = { charge: '+1 CHARGE', nitro: 'NITRO', oil: 'OIL SLICK', emp: 'EMP', repair: '+1 ARMOR' };
 // Canvas icons drawn from the same 24x24 shapes as the HUD icons.
 const ORB_ICON = {
   nitro: new Path2D('M12.6 1.8c.6 3.3 3.9 5.6 4.9 9 .9 3-.4 6.6-3.3 8a5.6 5.6 0 0 1-8-3.7c-.6-2.6.6-4.6 2.1-6.2.2 1.4.9 2.6 2 3.3-.5-3.7.6-7.3 2.3-10.4z'),
   oil: new Path2D('M12 2.2C9.2 6.6 6 9.8 6 14.2a6 6 0 0 0 12 0C18 9.8 14.8 6.6 12 2.2z'),
+  repair: new Path2D('M12 21s-7.6-4.7-9.7-9.2C.8 8.5 3 4.8 6.7 4.8c2.1 0 3.6 1.2 5.3 3 1.7-1.8 3.2-3 5.3-3 3.7 0 5.9 3.7 4.4 7C19.6 16.3 12 21 12 21z'),
 };
 const STREET_ORB_MAX = 3;
 
@@ -447,7 +454,7 @@ const G = {
   state: 'start', paused: false, time: 0, clock: 0,
   score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
   heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-  copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0,
+  copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST,
   shake: 0, overT: 0, overShown: false, reason: '',
   best: parseInt(store.get('neonheat.best', '0'), 10) || 0,
 };
@@ -495,7 +502,7 @@ function resetRun() {
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-    copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, shake: 0, overT: 0, overShown: false, reason: '',
+    copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, shake: 0, overT: 0, overShown: false, reason: '',
   });
   cam.x = player.x; cam.y = player.y;
   for (let k = 0; k < 8; k++) spawnCab(player.x, player.y, true);
@@ -770,22 +777,38 @@ function usePower() {
     const sp = Math.hypot(p.vx, p.vy);
     if (sp < BASE_MAX) { p.vx += fx * 160; p.vy += fy * 160; }
   } else if (G.gadget === 'oil') {
-    puddles.push({ x: p.x - fx * 30, y: p.y - fy * 30, r: 46, life: OIL_LIFE, seed: Math.random() * 10 });
+    puddles.push({ x: p.x - fx * 30, y: p.y - fy * 30, r: 46, life: OIL_LIFE, seed: Math.random() * 10, scored: new Set() });
     Sound.oil();
   } else if (G.gadget === 'emp') {
     emps.push({ x: p.x, y: p.y, t: 0 });
     Sound.emp(); shake(8);
     let n = 0;
     for (const c of cops) {
-      if (c.wrecked) continue;
-      if (Math.hypot(c.x - p.x, c.y - p.y) <= EMP_RADIUS) { c.stall = EMP_STALL; n++; sparks(c.x, c.y, 8, '#9ff4ff', 160); }
+      if (c.wrecked || Math.hypot(c.x - p.x, c.y - p.y) > EMP_RADIUS) continue;
+      c.stall = EMP_STALL;
+      sparks(c.x, c.y, 8, '#9ff4ff', 160);
+      if (!c.static) n++; // parked roadblock cars stall but don't score
     }
-    if (n) popup(p.x, p.y - 30, n + ' STALLED', '#20e3ff');
+    if (n) {
+      G.wreckScore += n * EMP_POINTS;
+      popup(p.x, p.y - 30, n + ' STALLED +' + n * EMP_POINTS, '#20e3ff');
+    }
   }
 }
 
 function applyOrb(type) {
   Sound.chime();
+  if (type === 'repair') {
+    // Applies instantly; never exceeds MAX_ARMOR (a full tank pays a small bonus instead).
+    if (player.armor < MAX_ARMOR) {
+      player.armor = Math.min(MAX_ARMOR, player.armor + 1);
+      popup(player.x, player.y - 26, '+1 ARMOR', ORB_COLORS.repair);
+    } else {
+      G.wreckScore += 100;
+      popup(player.x, player.y - 26, 'ARMOR FULL +100', ORB_COLORS.repair);
+    }
+    return;
+  }
   if (type === 'charge') {
     G.charges = Math.min(MAX_CHARGES, G.charges + 1);
     popup(player.x, player.y - 26, '+1 CHARGE', ORB_COLORS.charge);
@@ -810,18 +833,19 @@ function randomOrbType() {
 }
 
 // Drop a glowing pickup orb on a street intersection near (mostly ahead of) the player.
-function placeStreetOrb(i, j) {
+function placeStreetOrb(i, j, type) {
   const p = player;
   if (map.isPad(i, j)) return false;
   const pos = map.padPos(i, j);
   if (Math.hypot(pos.x - p.x, pos.y - p.y) < 250) return false;
   if (orbs.some((o) => Math.hypot(o.x - pos.x, o.y - pos.y) < 60)) return false;
-  orbs.push({ x: pos.x, y: pos.y, type: randomOrbType(), life: 30, t: 0, street: true });
+  type = type || randomOrbType();
+  orbs.push({ x: pos.x, y: pos.y, type, life: 30, t: 0, street: true, repair: type === 'repair' });
   sparks(pos.x, pos.y, 10, '#ffffff', 120);
   return true;
 }
 
-function spawnStreetOrb() {
+function spawnStreetOrb(type) {
   const p = player;
   const heading = Math.atan2(p.vy, p.vx);
   // Prefer an intersection 2-3 blocks ahead on the road the player is driving.
@@ -841,7 +865,12 @@ function spawnStreetOrb() {
         const fj = (p.y - map.sw / 2) / map.PY;
         j = hy > 0 ? Math.floor(fj) + ahead : Math.ceil(fj) - ahead;
       }
-      if (placeStreetOrb(i, j)) return true;
+      // Half the time, put it one block over on a parallel road so collecting it takes a couple of turns.
+      if (type !== 'repair' && Math.random() < 0.5) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        if (placeStreetOrb(horiz ? i : i + side, horiz ? j + side : j, type)) return true;
+      }
+      if (placeStreetOrb(i, j, type)) return true;
     }
   }
   for (let t = 0; t < 14; t++) {
@@ -849,13 +878,7 @@ function spawnStreetOrb() {
     const d = rand(320, 760);
     const px = p.x + Math.cos(ang) * d, py = p.y + Math.sin(ang) * d;
     const i = Math.round((px - map.aw / 2) / map.PX), j = Math.round((py - map.sw / 2) / map.PY);
-    if (map.isPad(i, j)) continue;
-    const pos = map.padPos(i, j);
-    if (Math.hypot(pos.x - p.x, pos.y - p.y) < 200) continue;
-    if (orbs.some((o) => Math.hypot(o.x - pos.x, o.y - pos.y) < 60)) continue;
-    orbs.push({ x: pos.x, y: pos.y, type: randomOrbType(), life: 30, t: 0, street: true });
-    sparks(pos.x, pos.y, 10, '#ffffff', 120);
-    return true;
+    if (placeStreetOrb(i, j, type)) return true;
   }
   return false;
 }
@@ -894,9 +917,9 @@ function onScreen(x, y, m) {
 function spawnCop(type) {
   const heading = Math.atan2(player.vy, player.vx);
   for (let t = 0; t < 20; t++) {
-    // From heat 3, most cops arrive ahead of or beside the player instead of behind.
-    const biased = G.heat >= 3 && t < 12 && Math.random() < 0.65;
-    const ang = biased ? heading + rand(-1.2, 1.2) : rand(0, TAU), d = rand(700, 1100);
+    // Some cops arrive ahead of or beside the player instead of behind (most of them from heat 3).
+    const biased = t < 12 && Math.random() < (G.heat >= 3 ? 0.65 : 0.4);
+    const ang = biased ? heading + rand(-1.2, 1.2) : rand(0, TAU), d = rand(620, 1000);
     const px = player.x + Math.cos(ang) * d, py = player.y + Math.sin(ang) * d;
     const i = map.cellI(px), j = map.cellJ(py);
     const x = i * map.PX + map.aw / 2, y = j * map.PY + map.sw / 2;
@@ -1025,6 +1048,7 @@ function slideAlongWalls(p, dt) {
     p.x += hit.nx * (hit.depth + 0.25); p.y += hit.ny * (hit.depth + 0.25);
     const vn = p.vx * hit.nx + p.vy * hit.ny;
     if (vn >= 0) continue;
+    if (p.trk && vn < -20) p.trk.scraped = true; // a wall touch voids the corner bonus
     const speed = Math.hypot(p.vx, p.vy);
     const tx = -hit.ny, ty = hit.nx;
     const vt = p.vx * tx + p.vy * ty;
@@ -1107,6 +1131,27 @@ function updatePlayer(dt) {
   p.drifting = p.slip > 0.3 && speed > 140;
 
   slideAlongWalls(p, dt);
+
+  // Clean-corner bonus. Guarded so it can't be farmed: roughly 90° (72-108°), on a road (not
+  // the plaza), done within 1s, never below 150 speed, no wall touch, lined up with the road
+  // afterwards, and only once per intersection in a row.
+  if (Math.abs(input) > 0.5) {
+    if (!p.trk) p.trk = { a0: p.a, t: 0, minSp: speed, scraped: false };
+    p.trk.t += dt;
+    p.trk.minSp = Math.min(p.trk.minSp, Math.hypot(p.vx, p.vy));
+  } else if (p.trk) {
+    const k = p.trk;
+    p.trk = null;
+    const turned = Math.abs(angDiff(k.a0, p.a));
+    const axisOff = Math.abs(angDiff(p.a, Math.round(p.a / (Math.PI / 2)) * (Math.PI / 2)));
+    const key = Math.round((p.x - map.aw / 2) / map.PX) + ',' + Math.round((p.y - map.sw / 2) / map.PY);
+    if (G.state === 'play' && turned > 1.25 && turned < 1.9 && k.t < 1 && k.minSp > 150 && !k.scraped &&
+        axisOff < 0.3 && !map.inPark(p.x, p.y) && key !== p.lastCornerKey) {
+      p.lastCornerKey = key;
+      G.driftBonus += CORNER_POINTS;
+      popup(p.x, p.y - 24, 'CORNER +' + CORNER_POINTS, '#ffe14d');
+    }
+  }
 
   // Skid marks + smoke
   if (p.slip > 0.24 && speed > 130) {
@@ -1242,9 +1287,12 @@ function updateCop(c, dt) {
       const turn = c.type === 'swat' ? 2.6 : 3.7;
       c.a += clamp(diff * 6, -turn, turn) * dt;
       const ad = Math.abs(diff);
-      // Rubber band: cops far behind get up to +15% so the chase never goes slack.
+      // Rubber band: from 300 units out a cop ramps up to 10% faster than the player's cruise
+      // speed (reached at 500), so a straight line settles at a ~400 gap instead of escaping;
+      // up close (and in turns) cops run at their normal speed, so weaving still shakes them.
       const pd = Math.hypot(player.x - c.x, player.y - c.y);
-      const catchUp = 1 + 0.15 * clamp((pd - 600) / 500, 0, 1);
+      const chaseSpeed = Math.max(c.maxSpeed, BASE_MAX * 1.1);
+      const catchUp = lerp(1, chaseSpeed / c.maxSpeed, clamp((pd - 300) / 200, 0, 1));
       // Interceptors/flankers that reach their spot ease off and wait.
       const arrive = c.role !== 'chase' && c.tDist < 70 ? 0.3 : 1;
       const peel = c.hitCD > 0.8 ? 0.5 : 1;
@@ -1426,7 +1474,11 @@ function update(dt) {
         c.spin = c.type === 'swat' ? 1.2 : 1.7;
         c.spinDir = Math.random() < 0.5 ? -1 : 1;
         c.oilImmune = 3;
-        popup(c.x, c.y - 18, 'SPIN OUT', '#b26bff');
+        if (!o.scored.has(c)) { // pay once per cop per puddle
+          o.scored.add(c);
+          G.wreckScore += OIL_POINTS;
+          popup(c.x, c.y - 18, 'SPIN OUT +' + OIL_POINTS, '#b26bff');
+        } else popup(c.x, c.y - 18, 'SPIN OUT', '#b26bff');
         Sound.graze();
       }
     }
@@ -1446,14 +1498,21 @@ function update(dt) {
     G.streetOrbT -= dt;
     if (G.streetOrbT <= 0) {
       let n = 0;
-      for (const o of orbs) if (o.street && o.life > 0) n++;
+      for (const o of orbs) if (o.street && !o.repair && o.life > 0) n++;
       if (n >= STREET_ORB_MAX) {
         // Retire an off-screen orb the player has already passed to make room ahead.
-        const stale = orbs.find((o) => o.street && o.life > 0 && !onScreen(o.x, o.y, 40) && (o.x - p.x) * p.vx + (o.y - p.y) * p.vy < 0);
+        const stale = orbs.find((o) => o.street && !o.repair && o.life > 0 && !onScreen(o.x, o.y, 40) && (o.x - p.x) * p.vx + (o.y - p.y) * p.vy < 0);
         if (stale) { stale.life = 0; n--; }
       }
       if (n < STREET_ORB_MAX) spawnStreetOrb();
       G.streetOrbT = n === 0 ? 2 : ORB_INTERVAL[G.heat - 1] * rand(0.85, 1.15);
+    }
+    // Rare armor repair: only while armor is missing, one at a time.
+    G.repairT -= dt;
+    if (G.repairT <= 0) {
+      if (p.alive && p.armor < MAX_ARMOR && !orbs.some((o) => o.repair && o.life > 0) && spawnStreetOrb('repair')) {
+        G.repairT = rand(REPAIR_EVERY[0], REPAIR_EVERY[1]);
+      } else G.repairT = 2;
     }
   }
   if (p.alive) {
@@ -1784,7 +1843,7 @@ function drawOrb(x, y, type, time) {
   ctx.save();
   ctx.translate(x, cy);
   ctx.fillStyle = col; ctx.strokeStyle = col;
-  if (type === 'nitro' || type === 'oil') {
+  if (type === 'nitro' || type === 'oil' || type === 'repair') {
     ctx.scale(0.75, 0.75); ctx.translate(-12, -12.5); ctx.fill(ORB_ICON[type]);
   } else if (type === 'emp') {
     ctx.beginPath(); ctx.arc(0, 0, 2.6, 0, TAU); ctx.fill();
