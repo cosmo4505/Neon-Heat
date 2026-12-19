@@ -224,10 +224,10 @@ class CityMap {
 // =====================================================================
 // Tuning
 // =====================================================================
-const BASE_MAX = 360;
-const NITRO_MAX = 610;
-const ACCEL = 430;
-const TURN = 3.15;
+const BASE_MAX = 252;   // ~30% slower cruising speed for city cornering
+const NITRO_MAX = 440;
+const ACCEL = 330;
+const TURN = 4.7;        // rad/s at full steer: a clean 90° turn takes ~0.33s
 const NITRO_TIME = 2.0;
 const EMP_RADIUS = 400;
 const EMP_STALL = 3.0;
@@ -238,11 +238,11 @@ const MAX_CHARGES = 3;
 // Heat levels 1..5
 const HEAT = [
   null,
-  { at: 0,   maxCops: 2, copSpeed: 300, spawnEvery: 4.0, swat: 0,    roadblockEvery: 0 },
-  { at: 25,  maxCops: 3, copSpeed: 325, spawnEvery: 3.2, swat: 0,    roadblockEvery: 20 },
-  { at: 60,  maxCops: 5, copSpeed: 345, spawnEvery: 2.6, swat: 0.25, roadblockEvery: 15 },
-  { at: 105, maxCops: 7, copSpeed: 365, spawnEvery: 2.0, swat: 0.35, roadblockEvery: 11 },
-  { at: 160, maxCops: 9, copSpeed: 385, spawnEvery: 1.5, swat: 0.45, roadblockEvery: 8 },
+  { at: 0,   maxCops: 2, copSpeed: 212, spawnEvery: 4.0, swat: 0,    roadblockEvery: 0 },
+  { at: 25,  maxCops: 3, copSpeed: 228, spawnEvery: 3.2, swat: 0,    roadblockEvery: 20 },
+  { at: 60,  maxCops: 5, copSpeed: 242, spawnEvery: 2.6, swat: 0.25, roadblockEvery: 15 },
+  { at: 105, maxCops: 7, copSpeed: 256, spawnEvery: 2.0, swat: 0.35, roadblockEvery: 11 },
+  { at: 160, maxCops: 9, copSpeed: 270, spawnEvery: 1.5, swat: 0.45, roadblockEvery: 8 },
 ];
 
 const GADGETS = {
@@ -255,7 +255,13 @@ const GADGETS = {
 };
 const ORB_COLORS = { charge: '#7dffb0', nitro: '#ff7a1a', oil: '#b26bff', emp: '#20e3ff' };
 const ORB_GLOW = { charge: 'green', nitro: 'orange', oil: 'purple', emp: 'cyan' };
-const ORB_GLYPH = { charge: '+', nitro: 'N', oil: 'O', emp: 'E' };
+const ORB_LABEL = { charge: '+1 CHARGE', nitro: 'NITRO', oil: 'OIL SLICK', emp: 'EMP' };
+// Canvas icons drawn from the same 24x24 shapes as the HUD icons.
+const ORB_ICON = {
+  nitro: new Path2D('M12.6 1.8c.6 3.3 3.9 5.6 4.9 9 .9 3-.4 6.6-3.3 8a5.6 5.6 0 0 1-8-3.7c-.6-2.6.6-4.6 2.1-6.2.2 1.4.9 2.6 2 3.3-.5-3.7.6-7.3 2.3-10.4z'),
+  oil: new Path2D('M12 2.2C9.2 6.6 6 9.8 6 14.2a6 6 0 0 0 12 0C18 9.8 14.8 6.6 12 2.2z'),
+};
+const STREET_ORB_MAX = 5;
 
 const MUTE_ON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
 const MUTE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>';
@@ -356,6 +362,7 @@ const Sound = {
     this.tone('sine', big ? 120 : 170, 32, big ? 0.7 : 0.35, big ? 0.8 : 0.5);
     if (big) this.burst(0.25, 'highpass', 3000, 6000, 0.25);
   },
+  scrape() { this.burst(0.14, 'bandpass', 3200, 1400, 0.16); },
   graze() { this.burst(0.2, 'bandpass', 2600, 700, 0.4); this.tone('square', 230, 80, 0.14, 0.12); },
   chime() {
     [880, 1175, 1568].forEach((f, i) => this.tone('sine', f, f, 0.28, 0.16, i * 0.07));
@@ -482,7 +489,7 @@ function resetRun() {
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-    copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, shake: 0, overT: 0, overShown: false, reason: '',
+    copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, shake: 0, overT: 0, overShown: false, reason: '',
   });
   cam.x = player.x; cam.y = player.y;
   for (let k = 0; k < 8; k++) spawnCab(player.x, player.y, true);
@@ -689,7 +696,12 @@ function explosion(x, y, big = true) {
 }
 function popup(x, y, text, color = '#fff') { popups.push({ x, y, text, color, life: 1.3, max: 1.3 }); }
 function shake(v) { G.shake = Math.max(G.shake, v); }
-function vibrate(ms) { if (navigator.vibrate) { try { navigator.vibrate(ms); } catch (e) { /* ignore */ } } }
+function vibrate(ms) {
+  // Touch devices only, and only once the page has had a real tap (Chrome logs an error otherwise).
+  const ua = navigator.userActivation;
+  if (!isTouch || !navigator.vibrate || (ua && !ua.hasBeenActive)) return;
+  try { navigator.vibrate(ms); } catch (e) { /* ignore */ }
+}
 
 // =====================================================================
 // Gameplay actions
@@ -780,10 +792,35 @@ function applyOrb(type) {
     popup(player.x, player.y - 26, GADGETS[type].name, ORB_COLORS[type]);
   }
 }
+// Gadget orbs come from a shuffled bag so all three power-ups show up regularly.
+let gadgetBag = [];
 function randomOrbType() {
-  if (Math.random() < 0.5) return 'charge';
-  const k = ['nitro', 'oil', 'emp'];
-  return k[Math.floor(Math.random() * 3)];
+  if (Math.random() < 0.35) return 'charge';
+  if (!gadgetBag.length) {
+    gadgetBag = ['nitro', 'oil', 'emp'];
+    for (let i = gadgetBag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [gadgetBag[i], gadgetBag[j]] = [gadgetBag[j], gadgetBag[i]]; }
+  }
+  return gadgetBag.pop();
+}
+
+// Drop a glowing pickup orb on a street intersection near (mostly ahead of) the player.
+function spawnStreetOrb() {
+  const p = player;
+  const heading = Math.atan2(p.vy, p.vx);
+  for (let t = 0; t < 14; t++) {
+    const ang = Math.random() < 0.7 ? heading + rand(-1.1, 1.1) : rand(0, TAU);
+    const d = rand(320, 760);
+    const px = p.x + Math.cos(ang) * d, py = p.y + Math.sin(ang) * d;
+    const i = Math.round((px - map.aw / 2) / map.PX), j = Math.round((py - map.sw / 2) / map.PY);
+    if (map.isPad(i, j)) continue;
+    const pos = map.padPos(i, j);
+    if (Math.hypot(pos.x - p.x, pos.y - p.y) < 200) continue;
+    if (orbs.some((o) => Math.hypot(o.x - pos.x, o.y - pos.y) < 60)) continue;
+    orbs.push({ x: pos.x, y: pos.y, type: randomOrbType(), life: 30, t: 0, street: true });
+    sparks(pos.x, pos.y, 10, '#ffffff', 120);
+    return true;
+  }
+  return false;
 }
 
 function wreckCop(c, why) {
@@ -799,7 +836,7 @@ function wreckCop(c, why) {
   popup(c.x, c.y - 20, (why ? why + ' ' : '') + '+' + pts, '#ffcf70');
   shake(onScreen(c.x, c.y, 0) ? 12 : 4);
   Sound.crash(true);
-  const chance = c.type === 'swat' ? 1 : c.type === 'block' ? 0.35 : 0.6;
+  const chance = c.type === 'swat' ? 1 : c.type === 'block' ? 0.4 : 0.75;
   if (Math.random() < chance) orbs.push({ x: c.x, y: c.y, type: randomOrbType(), life: 14, t: 0 });
 }
 
@@ -936,6 +973,34 @@ function collideWalls(o, restitution) {
   return { impact, ratio: impact / speed, nx: hit.nx, ny: hit.ny };
 }
 
+// Player vs. buildings: never damages. Cancels only the velocity pushing into
+// the wall, keeps (or restores) speed along it and turns the nose parallel so
+// the car glances off and can steer away instead of sticking.
+function slideAlongWalls(p, dt) {
+  p.scrapeCD = Math.max(0, (p.scrapeCD || 0) - dt);
+  for (let iter = 0; iter < 2; iter++) {
+    const hit = map.collideCircle(p.x, p.y, p.r);
+    if (!hit) return;
+    p.x += hit.nx * (hit.depth + 0.25); p.y += hit.ny * (hit.depth + 0.25);
+    const vn = p.vx * hit.nx + p.vy * hit.ny;
+    if (vn >= 0) continue;
+    const speed = Math.hypot(p.vx, p.vy);
+    const tx = -hit.ny, ty = hit.nx;
+    const vt = p.vx * tx + p.vy * ty;
+    const sign = Math.sign(vt) || Math.sign(Math.cos(p.a) * tx + Math.sin(p.a) * ty) || 1;
+    const along = sign * Math.max(Math.abs(vt), speed * 0.65);
+    p.vx = tx * along; p.vy = ty * along;
+    const wallAngle = Math.atan2(ty * sign, tx * sign);
+    p.a += angDiff(p.a, wallAngle) * Math.min(1, dt * 12);
+    if (-vn > 60 && p.scrapeCD <= 0) {
+      sparks(p.x - hit.nx * p.r, p.y - hit.ny * p.r, 6, '#ffd27a', 160);
+      Sound.scrape();
+      shake(2);
+      p.scrapeCD = 0.25;
+    }
+  }
+}
+
 // =====================================================================
 // Player update
 // =====================================================================
@@ -963,35 +1028,28 @@ function updatePlayer(dt) {
   if (vf < max) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
   else vf += (max - vf) * Math.min(1, dt * 2.5);
 
-  if (Math.abs(input) > 0.5 && speed > 200) p.steerHold = Math.min(1, p.steerHold + dt * 2.2);
+  if (Math.abs(input) > 0.5 && speed > 160) p.steerHold = Math.min(1, p.steerHold + dt * 1.2);
   else p.steerHold = Math.max(0, p.steerHold - dt * 3);
 
-  const grip = lerp(10, 2.6, p.steerHold);
+  // High grip keeps corners tight; holding a turn loosens it slightly for a controlled drift.
+  const grip = lerp(26, 13, p.steerHold);
   vl *= Math.exp(-grip * dt);
-  const slipF = clamp(Math.abs(vl) / 200, 0, 1);
+  const slipF = clamp(Math.abs(vl) / 150, 0, 1);
   vf -= vf * 0.18 * slipF * dt;
 
-  const turnF = clamp(Math.abs(vf) / 170, 0, 1);
-  p.a += p.steer * TURN * turnF * (1 + 0.25 * p.steerHold) * dt;
+  const turnF = clamp(Math.abs(vf) / 90, 0, 1);
+  p.a += p.steer * TURN * turnF * dt;
 
   p.vx = fx * vf + rx * vl; p.vy = fy * vf + ry * vl;
   p.x += p.vx * dt; p.y += p.vy * dt;
 
   p.slip = Math.atan2(Math.abs(vl), Math.max(Math.abs(vf), 1));
-  p.drifting = p.slip > 0.32 && speed > 170;
+  p.drifting = p.slip > 0.3 && speed > 140;
 
-  const hit = collideWalls(p, 0.25);
-  if (hit && hit.impact > 0) {
-    if (!nitro && hit.impact > 300 && hit.ratio > 0.82) {
-      gameOver('HEAD-ON INTO A BUILDING');
-    } else if (hit.impact > 60) {
-      sparks(p.x - hit.nx * p.r, p.y - hit.ny * p.r, 10);
-      if (nitro) { Sound.graze(); shake(4); } else damage('SCRAPED TO PIECES');
-    }
-  }
+  slideAlongWalls(p, dt);
 
   // Skid marks + smoke
-  if (p.slip > 0.26 && speed > 150) {
+  if (p.slip > 0.24 && speed > 130) {
     const bx = p.x - fx * p.len * 0.32, by = p.y - fy * p.len * 0.32;
     const w = p.wid * 0.42;
     const L = [bx - rx * w, by - ry * w], R = [bx + rx * w, by + ry * w];
@@ -1101,7 +1159,7 @@ function updateCop(c, dt) {
 
   const hit = collideWalls(c, 0.2);
   if (hit && hit.impact > 0) {
-    if ((c.spin > 0 && hit.impact > 80) || (c.type !== 'swat' && hit.impact > 300 && hit.ratio > 0.8)) {
+    if ((c.spin > 0 && hit.impact > 80) || (c.type !== 'swat' && hit.impact > 205 && hit.ratio > 0.85)) {
       wreckCop(c, c.spin > 0 ? 'SPUN OUT' : 'CRASHED');
       return;
     }
@@ -1198,7 +1256,7 @@ function update(dt) {
       if (!res) continue;
       if (c.static) {
         const toward = pfx * res.nx + pfy * res.ny;
-        if (res.rv > 300 && toward > 0.85) gameOver('HEAD-ON INTO A ROADBLOCK');
+        if (res.rv > 215 && toward > 0.85) gameOver('HEAD-ON INTO A ROADBLOCK');
         else if (res.rv > 40) damage('BOXED IN BY THE ROADBLOCK');
       } else if (c.hitCD <= 0 && res.rv > 30) {
         damage('RAMMED OFF THE ROAD');
@@ -1224,7 +1282,7 @@ function update(dt) {
         continue;
       }
       const toward = pfx * res.nx + pfy * res.ny;
-      const headOn = !c.knocked && pfx * cfx + pfy * cfy < -0.6 && res.rv > 260 && toward > 0.6;
+      const headOn = !c.knocked && pfx * cfx + pfy * cfy < -0.6 && res.rv > 250 && toward > 0.6;
       if (!c.knocked) knockCab(c);
       if (headOn) { gameOver('HEAD-ON WITH TRAFFIC'); break; }
       if (res.rv > 40) damage('CLIPPED BY TRAFFIC');
@@ -1241,7 +1299,7 @@ function update(dt) {
       if (b.wrecked || (a.static && b.static)) continue;
       const res = a.static ? resolvePair(b, a) : resolvePair(a, b);
       if (!res) continue;
-      if (res.rv > 330) {
+      if (res.rv > 240) {
         if (a.static) wreckCop(b, 'PILE-UP');
         else if (b.static) wreckCop(a, 'PILE-UP');
         else { wreckCop(a, 'PILE-UP'); wreckCop(b, 'PILE-UP'); }
@@ -1282,7 +1340,16 @@ function update(dt) {
     o.life -= dt; o.t += dt;
     if (p.alive && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
   }
-  orbs = orbs.filter((o) => o.life > 0);
+  orbs = orbs.filter((o) => o.life > 0 && (!o.street || Math.hypot(o.x - p.x, o.y - p.y) < 1500));
+  if (playing) {
+    G.streetOrbT -= dt;
+    if (G.streetOrbT <= 0) {
+      let n = 0;
+      for (const o of orbs) if (o.street) n++;
+      if (n < STREET_ORB_MAX) spawnStreetOrb();
+      G.streetOrbT = n < 2 ? 1.5 : rand(4, 6);
+    }
+  }
   if (p.alive) {
     const ii = Math.round((p.x - map.aw / 2) / map.PX), jj = Math.round((p.y - map.sw / 2) / map.PY);
     if (map.isPad(ii, jj)) {
@@ -1351,7 +1418,7 @@ function update(dt) {
   Sound.update({
     speed: p.alive ? speed : 0, nitro, active: p.alive, heat: G.heat, time: G.time,
     siren: clamp(1 - (nearest - 120) / 900, 0, 1) * (p.alive ? 1 : 0.4),
-    drift: p.alive ? clamp((p.slip - 0.22) * 2.2, 0, 1) * clamp(speed / 300, 0, 1) : 0,
+    drift: p.alive ? clamp((p.slip - 0.2) * 2.4, 0, 1) * clamp(speed / 220, 0, 1) : 0,
   });
 
   updateHud();
@@ -1595,19 +1662,44 @@ function drawBuilding(bd) {
 }
 
 function drawOrb(x, y, type, time) {
-  const bob = Math.sin(time * 5 + x * 0.01) * 2;
+  const col = ORB_COLORS[type];
+  const cy = y + Math.sin(time * 5 + x * 0.01) * 2;
+  const pulse = 0.5 + 0.5 * Math.sin(time * 6 + x);
   ctx.globalCompositeOperation = 'lighter';
-  glow(ORB_GLOW[type], x, y + bob, 30, 0.6);
+  glow(ORB_GLOW[type], x, cy, 38 + pulse * 8, 0.65);
   ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 0.5 + pulse * 0.4;
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(x, cy, 19 + pulse * 3, 0, TAU); ctx.stroke();
   ctx.globalAlpha = 1;
-  ctx.fillStyle = '#05060d';
-  ctx.strokeStyle = ORB_COLORS[type];
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.arc(x, y + bob, 11, 0, TAU); ctx.fill(); ctx.stroke();
-  ctx.fillStyle = ORB_COLORS[type];
-  ctx.font = 'bold 13px "SF Mono", Menlo, Consolas, monospace';
+  ctx.fillStyle = '#05060d'; ctx.lineWidth = 2.2;
+  ctx.beginPath(); ctx.arc(x, cy, 14, 0, TAU); ctx.fill(); ctx.stroke();
+  // icon
+  ctx.save();
+  ctx.translate(x, cy);
+  ctx.fillStyle = col; ctx.strokeStyle = col;
+  if (type === 'nitro' || type === 'oil') {
+    ctx.scale(0.75, 0.75); ctx.translate(-12, -12.5); ctx.fill(ORB_ICON[type]);
+  } else if (type === 'emp') {
+    ctx.beginPath(); ctx.arc(0, 0, 2.6, 0, TAU); ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(0, 0, 5.6, 0, TAU); ctx.stroke();
+    ctx.setLineDash([2.5, 2]); ctx.beginPath(); ctx.arc(0, 0, 9, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
+  } else {
+    ctx.fillRect(-7, -2, 14, 4); ctx.fillRect(-2, -7, 4, 14);
+  }
+  ctx.restore();
+  // name tag
+  const label = ORB_LABEL[type];
+  ctx.font = 'bold 10px "Avenir Next", "Segoe UI", sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(ORB_GLYPH[type], x, y + bob + 1);
+  const tw = ctx.measureText(label).width + 10;
+  ctx.fillStyle = 'rgba(5,6,13,0.85)';
+  rr(x - tw / 2, cy + 19, tw, 14, 4); ctx.fill();
+  ctx.strokeStyle = col; ctx.lineWidth = 1; ctx.globalAlpha = 0.7; ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = col;
+  ctx.fillText(label, x, cy + 26.5);
 }
 
 function drawCar(c, style) {
@@ -1834,6 +1926,20 @@ function render(time) {
   ctx.globalAlpha = 1;
   ctx.restore();
 
+  // Off-screen orb indicators
+  if (G.state === 'play') {
+    for (const o of orbs) {
+      const sxp = (o.x - cam.x) * SCALE + W / 2, syp = (o.y - cam.y) * SCALE + H / 2;
+      if (sxp > 0 && sxp < W && syp > 0 && syp < H) continue;
+      if (Math.hypot(o.x - player.x, o.y - player.y) > 1000) continue;
+      const ex = clamp(sxp, 16, W - 16), ey = clamp(syp, 66, H - 16);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#05060d'; ctx.strokeStyle = ORB_COLORS[o.type]; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(ex, ey, 6, 0, TAU); ctx.fill(); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
   // Off-screen cop indicators
   if (G.state === 'play') {
     const m = 22;
@@ -1897,5 +2003,5 @@ for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
 requestAnimationFrame(frame);
 
 // Small debug hook for automated checks (harmless in production).
-window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, startGame, usePower, gameOver };
+window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, startGame, usePower, gameOver };
 })();
