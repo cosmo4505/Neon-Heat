@@ -89,6 +89,29 @@ button {
   transition: transform 0.15s;
 }
 .drift.pop { animation: pop 0.6s ease-out; color: var(--yellow); text-shadow: 0 0 10px rgba(255, 225, 77, 0.9); }
+.combo {
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--yellow);
+  text-shadow: 0 0 10px rgba(255, 225, 77, 0.9);
+  min-height: 20px;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.combo.on { opacity: 1; }
+.combo.pop { animation: pop 0.45s ease-out; }
+.combo-bar {
+  display: block;
+  width: 84px;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: var(--yellow);
+  box-shadow: 0 0 6px rgba(255, 225, 77, 0.8);
+  transform-origin: left center;
+  transform: scaleX(var(--left, 0));
+}
 
 @keyframes pop {
   0% { transform: scale(1.5); }

@@ -240,10 +240,13 @@ const NEAR_MISS_SPEED = 150; // min closing speed (overtaking slow traffic doesn
 const NEAR_MISS_POINTS = { cab: 25, cop: 40 };
 const ROADBLOCK_SWAY = 10;   // how far a roadblock slides toward its gap and back
 const ROADBLOCK_PERIOD = 3;  // seconds per sway cycle
+const COMBO_WINDOW = 3.5;    // seconds to land the next scoring move and keep the combo alive
+const COMBO_STEP = 0.5;      // each move in a chain adds ×0.5 ...
+const COMBO_MAX = 3;         // ... up to ×3
 const EMP_POINTS = 75;      // per moving cop stalled
 const OIL_POINTS = 100;     // per cop spun out (a crash afterwards still pays the wreck bonus)
-const REPAIR_FIRST = 24;    // seconds before the first armor repair can appear
-const REPAIR_EVERY = [28, 40]; // then a random gap in this range (only while armor is missing)
+const REPAIR_FIRST = 15;    // seconds before the first armor repair can appear
+const REPAIR_EVERY = [20, 30]; // runs 1.5x faster while down to the last armor bar // then a random gap in this range (only while armor is missing)
 const CORNER_SPEED = 190;   // holding a turn eases off to this: ~40-unit turn radius
 const ASSIST_ANGLE = 0.26;  // ~15°: with no input, the nose eases onto the nearest road axis
 const COP_SEP = 90;         // cops steer apart inside this distance
@@ -346,7 +349,7 @@ const Sound = {
       m.on = true; m.step = 0; m.next = this.ctx.currentTime + 0.1;
       m.timer = setInterval(() => this.scheduleMusic(), 50);
     }
-    this.musicGain.gain.setTargetAtTime(0.5, this.ctx.currentTime, 0.4);
+    this.musicGain.gain.setTargetAtTime(0.8, this.ctx.currentTime, 0.4);
     this.musicFilter.frequency.setTargetAtTime(6000, this.ctx.currentTime, 0.3);
   },
   stopMusic(fade = 0.6) {
@@ -372,10 +375,13 @@ const Sound = {
     const chords = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];
     const hz = (n) => 440 * Math.pow(2, (n - 69) / 12);
     const r = roots[bar];
-    // Bass: driving eighths, octave jump on the off-beat.
-    if (s % 2 === 0) this.voice('sawtooth', hz(r + (s % 4 === 2 ? 12 : 0)), t, 0.16, 0.10, 420);
+    // Bass: driving eighths, octave jump on the off-beat (bright enough for phone/laptop speakers).
+    if (s % 2 === 0) this.voice('sawtooth', hz(r + (s % 4 === 2 ? 12 : 0)), t, 0.17, 0.2, 1100);
     // Pad: one long chord per bar.
-    if (s === 0) for (const n of chords[bar]) this.voice('sawtooth', hz(n), t, 2.2, 0.022, 1100, 0.25);
+    if (s === 0) for (const n of chords[bar]) this.voice('sawtooth', hz(n), t, 2.2, 0.06, 2200, 0.2);
+    // Lead hook: a short four-note figure on beats, every bar, from the start.
+    const hook = [[69, 72, 76, 74], [69, 72, 77, 76], [67, 72, 76, 79], [67, 71, 74, 79]][bar];
+    if (s % 4 === 0) this.voice('triangle', hz(hook[s / 4] + 12), t, 0.32, 0.09, 4000);
     if (L >= 2 && s % 4 === 0) this.kick(t);
     if (L >= 3) {
       if (s % 2 === 1) this.hat(t, s % 4 === 3 ? 0.05 : 0.025);
@@ -384,7 +390,7 @@ const Sound = {
     if (L >= 4 && s % 2 === 0) {
       const arp = [0, 7, 12, 15, 12, 7, 3, 7];
       const base = chords[bar][0] + 12;
-      this.voice('square', hz(base + arp[(s / 2) % 8] - (arp[(s / 2) % 8] === 15 && bar % 2 ? 1 : 0)), t, 0.13, 0.03, 2600);
+      this.voice('square', hz(base + arp[(s / 2) % 8] - (arp[(s / 2) % 8] === 15 && bar % 2 ? 1 : 0)), t, 0.13, 0.06, 2600);
     }
   },
   voice(type, f, t, dur, vol, cutoff, attack = 0.005) {
@@ -401,7 +407,7 @@ const Sound = {
   kick(t) {
     const c = this.ctx, o = c.createOscillator(), g = c.createGain();
     o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.16);
-    g.gain.setValueAtTime(0.32, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    g.gain.setValueAtTime(0.55, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
     o.connect(g); g.connect(this.musicGain); o.start(t); o.stop(t + 0.3);
   },
   noiseHit(t, type, freq, dur, vol) {
@@ -412,8 +418,8 @@ const Sound = {
     n.connect(f); f.connect(g); g.connect(this.musicGain);
     n.start(t, Math.random()); n.stop(t + dur + 0.02);
   },
-  hat(t, vol) { this.noiseHit(t, 'highpass', 7500, 0.05, vol); },
-  snare(t) { this.noiseHit(t, 'bandpass', 1800, 0.18, 0.12); this.voice('triangle', 190, t, 0.1, 0.05, 2000); },
+  hat(t, vol) { this.noiseHit(t, 'highpass', 7500, 0.05, vol * 2); },
+  snare(t) { this.noiseHit(t, 'bandpass', 1800, 0.18, 0.24); this.voice('triangle', 190, t, 0.1, 0.1, 2000); },
   setMuted(m) {
     this.muted = m;
     store.set('neonheat.muted', m ? '1' : '0');
@@ -544,7 +550,7 @@ const G = {
   state: 'start', paused: false, time: 0, clock: 0,
   score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
   heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-  copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST,
+  copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, combo: 0, comboT: 0,
   shake: 0, overT: 0, overShown: false, reason: '',
   best: parseInt(store.get('neonheat.best', '0'), 10) || 0,
 };
@@ -592,7 +598,7 @@ function resetRun() {
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-    copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, shake: 0, overT: 0, overShown: false, reason: '',
+    copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, combo: 0, comboT: 0, shake: 0, overT: 0, overShown: false, reason: '',
   });
   cam.x = player.x; cam.y = player.y;
   for (let k = 0; k < 8; k++) spawnCab(player.x, player.y, true);
@@ -650,7 +656,7 @@ function steerInput() {
 // =====================================================================
 const $ = (id) => document.getElementById(id);
 const ui = {
-  hud: $('hud'), score: $('score'), drift: $('drift'), stars: $('stars'), armor: $('armor'),
+  hud: $('hud'), score: $('score'), drift: $('drift'), combo: $('combo'), stars: $('stars'), armor: $('armor'),
   gadget: $('gadget'), mute: $('muteBtn'), power: $('powerBtn'), banner: $('banner'), flash: $('flash'),
   start: $('startScreen'), over: $('overScreen'), play: $('playBtn'), restart: $('restartBtn'),
   district: $('districtBtn'), districtName: $('districtName'), bestStart: $('bestStart'),
@@ -761,6 +767,16 @@ function updateHud() {
     ui.power.classList.toggle('empty', G.charges === 0);
   }
 
+  const mult = G.combo >= 2 ? Math.min(COMBO_MAX, 1 + COMBO_STEP * (G.combo - 1)) : 0;
+  if (hudCache.combo !== mult) {
+    const up = mult > (hudCache.combo || 0);
+    hudCache.combo = mult;
+    ui.combo.querySelector('.combo-text').textContent = mult ? 'COMBO ×' + mult : '';
+    ui.combo.classList.toggle('on', !!mult);
+    if (up && mult) { ui.combo.classList.remove('pop'); void ui.combo.offsetWidth; ui.combo.classList.add('pop'); }
+  }
+  if (mult) ui.combo.style.setProperty('--left', (G.comboT / COMBO_WINDOW).toFixed(3));
+
   const chain = Math.floor(G.driftChain);
   if (chain > 0 && hudCache.drift !== chain) {
     hudCache.drift = chain;
@@ -802,8 +818,28 @@ function explosion(x, y, big = true) {
 // Score popups float above the player (so you see the result even when it happened off-screen),
 // stacking upward when several land at once.
 function popup(x, y, text, color = '#fff') {
-  for (const q of popups) if (q.dy > -48) q.dy -= 18;
   popups.push({ dy: -30, text, color, life: 1.3, max: 1.3 });
+  // Newest sits lowest; push each older one up so every line keeps at least 18 units of space.
+  let ceil = Infinity;
+  for (let i = popups.length - 1; i >= 0; i--) {
+    const q = popups[i];
+    if (q.dy > ceil - 18) q.dy = ceil - 18;
+    ceil = q.dy;
+  }
+}
+// Score a move. Moves landed within COMBO_WINDOW of each other chain into a multiplier
+// (×1, ×1.5, ×2, ×2.5, ×3). Survival time is never multiplied.
+function award(pts, label, color, bucket) {
+  let mult = 1;
+  if (G.state === 'play') {
+    G.combo = G.comboT > 0 ? G.combo + 1 : 1;
+    G.comboT = COMBO_WINDOW;
+    mult = Math.min(COMBO_MAX, 1 + COMBO_STEP * (G.combo - 1));
+  }
+  const total = Math.round(pts * mult);
+  if (bucket === 'bonus') G.driftBonus += total; else G.wreckScore += total;
+  popup(0, 0, label + ' +' + total + (mult > 1 ? '  ×' + mult : ''), color);
+  return total;
 }
 function shake(v) { G.shake = Math.max(G.shake, v); }
 function vibrate(ms) {
@@ -887,10 +923,7 @@ function usePower() {
       sparks(c.x, c.y, 8, '#9ff4ff', 160);
       if (!c.static) n++; // parked roadblock cars stall but don't score
     }
-    if (n) {
-      G.wreckScore += n * EMP_POINTS;
-      popup(p.x, p.y - 30, n + ' STALLED +' + n * EMP_POINTS, '#20e3ff');
-    }
+    if (n) award(n * EMP_POINTS, n + ' STALLED', '#20e3ff'); // one blast = one combo step
   }
 }
 
@@ -988,10 +1021,9 @@ function wreckCop(c, why) {
   c.stall = 0; c.spin = 0;
   G.wrecked += 1;
   const pts = c.type === 'swat' ? 500 : c.type === 'block' ? 150 : 250;
-  G.wreckScore += pts;
   G.clock += 3; // wrecking cops raises the heat a little faster
   explosion(c.x, c.y, true);
-  popup(c.x, c.y - 20, (why ? why + ' ' : '') + '+' + pts, '#ffcf70');
+  award(pts, why || 'WRECK', '#ffcf70');
   shake(onScreen(c.x, c.y, 0) ? 12 : 4);
   Sound.crash(true);
   const chance = c.type === 'swat' ? 1 : c.type === 'block' ? 0.4 : 0.75;
@@ -1463,6 +1495,7 @@ function update(dt) {
     }
     G.powerCD = Math.max(0, G.powerCD - dt);
     G.nitroT = Math.max(0, G.nitroT - dt);
+    if (G.comboT > 0) { G.comboT -= dt; if (G.comboT <= 0) G.combo = 0; }
   } else {
     G.overT -= dt;
     if (G.overT <= 0 && !G.overShown) showGameOver();
@@ -1561,15 +1594,13 @@ function update(dt) {
       const gap = Math.hypot(c.x - p.x, c.y - p.y) - p.r - c.r;
       if (gap < NEAR_MISS_GAP && ps > 150) {
         if (!c.nm) c.nm = { touched: false, rel: 0 };
-        if (gap < 2) c.nm.touched = true;
+        if (gap < 2 || nitro) c.nm.touched = true; // ramming through isn't a miss
         c.nm.rel = Math.max(c.nm.rel, Math.hypot(p.vx - c.vx, p.vy - c.vy));
       } else if (c.nm && gap > NEAR_MISS_GAP + 14) {
         const nm = c.nm; c.nm = null;
         if (!nm.touched && nm.rel > NEAR_MISS_SPEED && !c.nmDone && !c.wrecked && !c.knocked) {
           c.nmDone = true; // each vehicle pays once
-          const pts = NEAR_MISS_POINTS[kind];
-          G.driftBonus += pts;
-          popup(p.x, p.y, 'NEAR MISS +' + pts, '#ffe14d');
+          award(NEAR_MISS_POINTS[kind], 'NEAR MISS', '#ffe14d', 'bonus');
           Sound.whoosh();
         }
       }
@@ -1589,8 +1620,7 @@ function update(dt) {
         c.oilImmune = 3;
         if (!o.scored.has(c)) { // pay once per cop per puddle
           o.scored.add(c);
-          G.wreckScore += OIL_POINTS;
-          popup(c.x, c.y - 18, 'SPIN OUT +' + OIL_POINTS, '#b26bff');
+          award(OIL_POINTS, 'SPIN OUT', '#b26bff');
         } else popup(c.x, c.y - 18, 'SPIN OUT', '#b26bff');
         Sound.graze();
       }
@@ -1621,7 +1651,7 @@ function update(dt) {
       G.streetOrbT = n === 0 ? 2 : ORB_INTERVAL[G.heat - 1] * rand(0.85, 1.15);
     }
     // Rare armor repair: only while armor is missing, one at a time.
-    G.repairT -= dt;
+    G.repairT -= dt * (p.armor === 1 ? 1.5 : 1);
     if (G.repairT <= 0) {
       if (p.alive && p.armor < MAX_ARMOR && !orbs.some((o) => o.repair && o.life > 0) && spawnStreetOrb('repair')) {
         G.repairT = rand(REPAIR_EVERY[0], REPAIR_EVERY[1]);
