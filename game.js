@@ -234,13 +234,18 @@ const EMP_STALL = 3.0;
 const OIL_LIFE = 9;
 const SKID_LIFE = 3.5;
 const MAX_CHARGES = 3;
+const CORNER_SPEED = 190;   // holding a turn eases off to this: ~40-unit turn radius
+const ASSIST_ANGLE = 0.26;  // ~15°: with no input, the nose eases onto the nearest road axis
+const COP_SEP = 90;         // cops steer apart inside this distance
+const ROLE_CYCLE = ['chase', 'intercept', 'chase', 'flank', 'chase', 'intercept'];
+const ORB_INTERVAL = [7, 6, 5, 4.5, 4]; // seconds between street orbs, per heat level
 
 // Heat levels 1..5
 const HEAT = [
   null,
   { at: 0,   maxCops: 2, copSpeed: 212, spawnEvery: 4.0, swat: 0,    roadblockEvery: 0 },
-  { at: 25,  maxCops: 3, copSpeed: 228, spawnEvery: 3.2, swat: 0,    roadblockEvery: 20 },
-  { at: 60,  maxCops: 5, copSpeed: 242, spawnEvery: 2.6, swat: 0.25, roadblockEvery: 15 },
+  { at: 20,  maxCops: 3, copSpeed: 228, spawnEvery: 3.2, swat: 0,    roadblockEvery: 20 },
+  { at: 45,  maxCops: 5, copSpeed: 242, spawnEvery: 2.6, swat: 0.25, roadblockEvery: 15 },
   { at: 105, maxCops: 7, copSpeed: 256, spawnEvery: 2.0, swat: 0.35, roadblockEvery: 11 },
   { at: 160, maxCops: 9, copSpeed: 270, spawnEvery: 1.5, swat: 0.45, roadblockEvery: 8 },
 ];
@@ -261,7 +266,7 @@ const ORB_ICON = {
   nitro: new Path2D('M12.6 1.8c.6 3.3 3.9 5.6 4.9 9 .9 3-.4 6.6-3.3 8a5.6 5.6 0 0 1-8-3.7c-.6-2.6.6-4.6 2.1-6.2.2 1.4.9 2.6 2 3.3-.5-3.7.6-7.3 2.3-10.4z'),
   oil: new Path2D('M12 2.2C9.2 6.6 6 9.8 6 14.2a6 6 0 0 0 12 0C18 9.8 14.8 6.6 12 2.2z'),
 };
-const STREET_ORB_MAX = 5;
+const STREET_ORB_MAX = 3;
 
 const MUTE_ON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
 const MUTE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>';
@@ -442,7 +447,7 @@ const G = {
   state: 'start', paused: false, time: 0, clock: 0,
   score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
   heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-  copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0,
+  copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0,
   shake: 0, overT: 0, overShown: false, reason: '',
   best: parseInt(store.get('neonheat.best', '0'), 10) || 0,
 };
@@ -471,6 +476,7 @@ function makeCop(x, y, a, type) {
     static: block, stall: 0, spin: 0, spinDir: 1, oilImmune: 0,
     wrecked: false, wreckT: 0, light: Math.random() * 2,
     stuckT: 0, reverseT: 0, navKey: '', navDir: null, hitCD: 0, age: 0,
+    role: 'chase', side: Math.random() < 0.5 ? -1 : 1, tDist: Infinity,
   };
 }
 
@@ -489,7 +495,7 @@ function resetRun() {
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
-    copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, shake: 0, overT: 0, overShown: false, reason: '',
+    copSpawnT: 2.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, shake: 0, overT: 0, overShown: false, reason: '',
   });
   cam.x = player.x; cam.y = player.y;
   for (let k = 0; k < 8; k++) spawnCab(player.x, player.y, true);
@@ -804,9 +810,40 @@ function randomOrbType() {
 }
 
 // Drop a glowing pickup orb on a street intersection near (mostly ahead of) the player.
+function placeStreetOrb(i, j) {
+  const p = player;
+  if (map.isPad(i, j)) return false;
+  const pos = map.padPos(i, j);
+  if (Math.hypot(pos.x - p.x, pos.y - p.y) < 250) return false;
+  if (orbs.some((o) => Math.hypot(o.x - pos.x, o.y - pos.y) < 60)) return false;
+  orbs.push({ x: pos.x, y: pos.y, type: randomOrbType(), life: 30, t: 0, street: true });
+  sparks(pos.x, pos.y, 10, '#ffffff', 120);
+  return true;
+}
+
 function spawnStreetOrb() {
   const p = player;
   const heading = Math.atan2(p.vy, p.vx);
+  // Prefer an intersection 2-3 blocks ahead on the road the player is driving.
+  const sp = Math.hypot(p.vx, p.vy);
+  if (sp > 60) {
+    const hx = p.vx / sp, hy = p.vy / sp;
+    if (Math.abs(hx) > 0.85 || Math.abs(hy) > 0.85) {
+      const horiz = Math.abs(hx) > Math.abs(hy);
+      const ahead = (horiz ? 1 : 2) + Math.floor(Math.random() * 2); // avenue blocks are longer
+      let i, j;
+      if (horiz) {
+        j = Math.round((p.y - map.sw / 2) / map.PY);
+        const fi = (p.x - map.aw / 2) / map.PX;
+        i = hx > 0 ? Math.floor(fi) + ahead : Math.ceil(fi) - ahead;
+      } else {
+        i = Math.round((p.x - map.aw / 2) / map.PX);
+        const fj = (p.y - map.sw / 2) / map.PY;
+        j = hy > 0 ? Math.floor(fj) + ahead : Math.ceil(fj) - ahead;
+      }
+      if (placeStreetOrb(i, j)) return true;
+    }
+  }
   for (let t = 0; t < 14; t++) {
     const ang = Math.random() < 0.7 ? heading + rand(-1.1, 1.1) : rand(0, TAU);
     const d = rand(320, 760);
@@ -855,14 +892,18 @@ function onScreen(x, y, m) {
 // Spawning
 // =====================================================================
 function spawnCop(type) {
+  const heading = Math.atan2(player.vy, player.vx);
   for (let t = 0; t < 20; t++) {
-    const ang = rand(0, TAU), d = rand(700, 1100);
+    // From heat 3, most cops arrive ahead of or beside the player instead of behind.
+    const biased = G.heat >= 3 && t < 12 && Math.random() < 0.65;
+    const ang = biased ? heading + rand(-1.2, 1.2) : rand(0, TAU), d = rand(700, 1100);
     const px = player.x + Math.cos(ang) * d, py = player.y + Math.sin(ang) * d;
     const i = map.cellI(px), j = map.cellJ(py);
     const x = i * map.PX + map.aw / 2, y = j * map.PY + map.sw / 2;
     if (onScreen(x, y, 60)) continue;
     const a = Math.atan2(player.y - y, player.x - x);
     const c = makeCop(x, y, a, type);
+    c.role = ROLE_CYCLE[G.copCount++ % ROLE_CYCLE.length];
     c.vx = Math.cos(a) * 120; c.vy = Math.sin(a) * 120;
     cops.push(c);
     return true;
@@ -1025,8 +1066,11 @@ function updatePlayer(dt) {
   const nitro = G.nitroT > 0;
   const max = nitro ? NITRO_MAX : BASE_MAX;
 
-  if (vf < max) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
-  else vf += (max - vf) * Math.min(1, dt * 2.5);
+  // Corner assist: holding a turn eases off to CORNER_SPEED so the car fits the cross streets.
+  const cornering = !nitro && Math.abs(input) > 0.5;
+  const cap = cornering ? Math.min(max, CORNER_SPEED) : max;
+  if (vf < cap) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
+  else vf += (cap - vf) * Math.min(1, dt * (cornering ? 9 : 2.5));
 
   if (Math.abs(input) > 0.5 && speed > 160) p.steerHold = Math.min(1, p.steerHold + dt * 1.2);
   else p.steerHold = Math.max(0, p.steerHold - dt * 3);
@@ -1039,6 +1083,22 @@ function updatePlayer(dt) {
 
   const turnF = clamp(Math.abs(vf) / 90, 0, 1);
   p.a += p.steer * TURN * turnF * dt;
+
+  // Straighten assist: with no steering input, ease onto the nearest road axis and away from curbs.
+  if (input === 0 && Math.abs(p.steer) < 0.25) {
+    const axis = Math.round(p.a / (Math.PI / 2)) * (Math.PI / 2);
+    const off = angDiff(p.a, axis);
+    if (Math.abs(off) < ASSIST_ANGLE) {
+      p.a += off * Math.min(1, dt * 8);
+      const rd = map.roadInfo(p.x, p.y);
+      if (!rd.park && rd.inV !== rd.inH) {
+        const margin = p.r + 8;
+        const along = rd.inV ? rd.lx : rd.ly, width = rd.inV ? map.aw : map.sw;
+        const push = along < margin ? margin - along : width - along < margin ? -(margin - (width - along)) : 0;
+        if (push) { if (rd.inV) p.x += push * Math.min(1, dt * 4); else p.y += push * Math.min(1, dt * 4); }
+      }
+    }
+  }
 
   p.vx = fx * vf + rx * vl; p.vy = fy * vf + ry * vl;
   p.x += p.vx * dt; p.y += p.vy * dt;
@@ -1074,11 +1134,45 @@ function updatePlayer(dt) {
 // =====================================================================
 // Cop AI
 // =====================================================================
-function copDesiredAngle(c) {
+// Where a cop is heading. Chasers aim just ahead of the player; interceptors race to the
+// intersection the player will reach in ~1.5s; flankers run a parallel road one block over.
+// Everyone switches to a direct chase once within 300 units.
+function copTarget(c) {
   const p = player;
-  const tx = p.x + p.vx * 0.45, ty = p.y + p.vy * 0.45;
+  const chase = { x: p.x + p.vx * 0.45, y: p.y + p.vy * 0.45 };
+  if (c.role === 'chase' || !p.alive || Math.hypot(p.x - c.x, p.y - c.y) < 300) return chase;
+  const sp = Math.hypot(p.vx, p.vy);
+  if (sp < 40) return chase;
+  const hx = p.vx / sp, hy = p.vy / sp;
+  if (c.role === 'intercept') {
+    if ((c.x - p.x) * hx + (c.y - p.y) * hy > 150) return { x: p.x, y: p.y }; // already ahead: drive at them
+    const ax = p.x + p.vx * 1.5, ay = p.y + p.vy * 1.5;
+    return map.padPos(Math.round((ax - map.aw / 2) / map.PX), Math.round((ay - map.sw / 2) / map.PY));
+  }
+  const off = (Math.abs(hx) > Math.abs(hy) ? map.PY : map.PX) * c.side;
+  return { x: p.x + p.vx * 0.9 - hy * off, y: p.y + p.vy * 0.9 + hx * off };
+}
+
+// Bend a desired heading away from nearby cops so they spread out instead of stacking.
+function separate(c, desired) {
+  let sx = 0, sy = 0;
+  for (const o of cops) {
+    if (o === c || o.wrecked || o.static) continue;
+    const dx = c.x - o.x, dy = c.y - o.y, d2 = dx * dx + dy * dy;
+    if (d2 > COP_SEP * COP_SEP || d2 < 1) continue;
+    const d = Math.sqrt(d2), w = (COP_SEP - d) / COP_SEP;
+    sx += (dx / d) * w; sy += (dy / d) * w;
+  }
+  if (!sx && !sy) return desired;
+  return Math.atan2(Math.sin(desired) + sy * 1.2, Math.cos(desired) + sx * 1.2);
+}
+
+function copDesiredAngle(c) {
+  const t = copTarget(c);
+  const tx = t.x, ty = t.y;
   const dx = tx - c.x, dy = ty - c.y;
   const dist = Math.hypot(dx, dy);
+  c.tDist = dist;
   const r = map.roadInfo(c.x, c.y);
   if (dist < 260 || r.park || (!r.inV && !r.inH)) return Math.atan2(dy, dx);
 
@@ -1143,11 +1237,18 @@ function updateCop(c, dt) {
       c.a -= clamp(diff * 3, -2, 2) * dt;
       vf += (-160 - vf) * Math.min(1, dt * 3);
     } else {
+      desired = separate(c, desired);
       const diff = angDiff(c.a, desired);
       const turn = c.type === 'swat' ? 2.6 : 3.7;
       c.a += clamp(diff * 6, -turn, turn) * dt;
       const ad = Math.abs(diff);
-      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * (G.state === 'over' ? 0.5 : 1);
+      // Rubber band: cops far behind get up to +15% so the chase never goes slack.
+      const pd = Math.hypot(player.x - c.x, player.y - c.y);
+      const catchUp = 1 + 0.15 * clamp((pd - 600) / 500, 0, 1);
+      // Interceptors/flankers that reach their spot ease off and wait.
+      const arrive = c.role !== 'chase' && c.tDist < 70 ? 0.3 : 1;
+      const peel = c.hitCD > 0.8 ? 0.5 : 1;
+      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * catchUp * arrive * peel * (G.state === 'over' ? 0.5 : 1);
       if (vf < target) vf += (c.type === 'swat' ? 330 : 420) * dt;
       else vf -= 900 * dt;
       vf = Math.max(vf, -60);
@@ -1260,7 +1361,7 @@ function update(dt) {
         else if (res.rv > 40) damage('BOXED IN BY THE ROADBLOCK');
       } else if (c.hitCD <= 0 && res.rv > 30) {
         damage('RAMMED OFF THE ROAD');
-        c.hitCD = 0.8;
+        c.hitCD = 1.6; // ram, then peel off (see updateCop) instead of pinning the player
       }
       if (!p.alive) break;
     }
@@ -1345,9 +1446,14 @@ function update(dt) {
     G.streetOrbT -= dt;
     if (G.streetOrbT <= 0) {
       let n = 0;
-      for (const o of orbs) if (o.street) n++;
+      for (const o of orbs) if (o.street && o.life > 0) n++;
+      if (n >= STREET_ORB_MAX) {
+        // Retire an off-screen orb the player has already passed to make room ahead.
+        const stale = orbs.find((o) => o.street && o.life > 0 && !onScreen(o.x, o.y, 40) && (o.x - p.x) * p.vx + (o.y - p.y) * p.vy < 0);
+        if (stale) { stale.life = 0; n--; }
+      }
       if (n < STREET_ORB_MAX) spawnStreetOrb();
-      G.streetOrbT = n < 2 ? 1.5 : rand(4, 6);
+      G.streetOrbT = n === 0 ? 2 : ORB_INTERVAL[G.heat - 1] * rand(0.85, 1.15);
     }
   }
   if (p.alive) {
