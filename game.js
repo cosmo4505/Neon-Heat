@@ -235,11 +235,15 @@ const OIL_LIFE = 9;
 const SKID_LIFE = 3.5;
 const MAX_CHARGES = 3;
 const MAX_ARMOR = 3;
-const CORNER_POINTS = 15;  // clean 90° turn at an intersection
+const NEAR_MISS_GAP = 9;     // max space between bodies that counts as a near miss
+const NEAR_MISS_SPEED = 150; // min closing speed (overtaking slow traffic doesn't count)
+const NEAR_MISS_POINTS = { cab: 25, cop: 40 };
+const ROADBLOCK_SWAY = 10;   // how far a roadblock slides toward its gap and back
+const ROADBLOCK_PERIOD = 3;  // seconds per sway cycle
 const EMP_POINTS = 75;      // per moving cop stalled
 const OIL_POINTS = 100;     // per cop spun out (a crash afterwards still pays the wreck bonus)
-const REPAIR_FIRST = 30;    // seconds before the first armor repair can appear
-const REPAIR_EVERY = [35, 50]; // then a random gap in this range (only while armor is missing)
+const REPAIR_FIRST = 24;    // seconds before the first armor repair can appear
+const REPAIR_EVERY = [28, 40]; // then a random gap in this range (only while armor is missing)
 const CORNER_SPEED = 190;   // holding a turn eases off to this: ~40-unit turn radius
 const ASSIST_ANGLE = 0.26;  // ~15°: with no input, the nose eases onto the nearest road axis
 const COP_SEP = 90;         // cops steer apart inside this distance
@@ -324,7 +328,92 @@ const Sound = {
     this.scrGain = c.createGain(); this.scrGain.gain.value = 0;
     this.scr.connect(this.scrFilter); this.scrFilter.connect(this.scrGain); this.scrGain.connect(this.master);
     this.scr.start();
+
+    // Music bus: its own gain under the master, so the mute button covers it too.
+    this.musicGain = c.createGain(); this.musicGain.gain.value = 0;
+    this.musicFilter = c.createBiquadFilter(); this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 6000;
+    this.musicGain.connect(this.musicFilter); this.musicFilter.connect(this.master);
   },
+
+  // ---- Music: a looping synthwave groove in A minor (Am - F - C - G), 104 BPM.
+  // Layers come in with the heat level: bass + pad, then kick, then hats/snare, then a lead arp.
+  music: { on: false, step: 0, next: 0, timer: null, level: 1 },
+  startMusic() {
+    if (!this.ctx) return;
+    const m = this.music;
+    m.stopping = false;
+    if (!m.on) {
+      m.on = true; m.step = 0; m.next = this.ctx.currentTime + 0.1;
+      m.timer = setInterval(() => this.scheduleMusic(), 50);
+    }
+    this.musicGain.gain.setTargetAtTime(0.5, this.ctx.currentTime, 0.4);
+    this.musicFilter.frequency.setTargetAtTime(6000, this.ctx.currentTime, 0.3);
+  },
+  stopMusic(fade = 0.6) {
+    const m = this.music;
+    if (!this.ctx || !m.on) return;
+    this.musicGain.gain.setTargetAtTime(0, this.ctx.currentTime, fade / 3);
+    this.musicFilter.frequency.setTargetAtTime(500, this.ctx.currentTime, fade / 3);
+    m.stopping = true;
+    clearTimeout(m.stopT);
+    m.stopT = setTimeout(() => { if (m.stopping) { clearInterval(m.timer); m.on = false; } }, fade * 1000 + 200);
+  },
+  scheduleMusic() {
+    const c = this.ctx, m = this.music;
+    if (!c || !m.on) return;
+    const s16 = 60 / 104 / 4;
+    if (m.next < c.currentTime - 0.2) m.next = c.currentTime + 0.05; // tab was asleep: skip ahead, don't burst
+    while (m.next < c.currentTime + 0.25) { this.playStep(m.step, m.next); m.step = (m.step + 1) % 256; m.next += s16; }
+  },
+  playStep(step, t) {
+    const L = this.music.level;
+    const bar = Math.floor(step / 16) % 4, s = step % 16;
+    const roots = [45, 41, 48, 43];               // A2 F2 C3 G2 (MIDI)
+    const chords = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];
+    const hz = (n) => 440 * Math.pow(2, (n - 69) / 12);
+    const r = roots[bar];
+    // Bass: driving eighths, octave jump on the off-beat.
+    if (s % 2 === 0) this.voice('sawtooth', hz(r + (s % 4 === 2 ? 12 : 0)), t, 0.16, 0.10, 420);
+    // Pad: one long chord per bar.
+    if (s === 0) for (const n of chords[bar]) this.voice('sawtooth', hz(n), t, 2.2, 0.022, 1100, 0.25);
+    if (L >= 2 && s % 4 === 0) this.kick(t);
+    if (L >= 3) {
+      if (s % 2 === 1) this.hat(t, s % 4 === 3 ? 0.05 : 0.025);
+      if (s === 4 || s === 12) this.snare(t);
+    }
+    if (L >= 4 && s % 2 === 0) {
+      const arp = [0, 7, 12, 15, 12, 7, 3, 7];
+      const base = chords[bar][0] + 12;
+      this.voice('square', hz(base + arp[(s / 2) % 8] - (arp[(s / 2) % 8] === 15 && bar % 2 ? 1 : 0)), t, 0.13, 0.03, 2600);
+    }
+  },
+  voice(type, f, t, dur, vol, cutoff, attack = 0.005) {
+    const c = this.ctx;
+    const o = c.createOscillator(); o.type = type; o.frequency.value = f;
+    const fl = c.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = cutoff;
+    const g = c.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(fl); fl.connect(g); g.connect(this.musicGain);
+    o.start(t); o.stop(t + dur + 0.05);
+  },
+  kick(t) {
+    const c = this.ctx, o = c.createOscillator(), g = c.createGain();
+    o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+    g.gain.setValueAtTime(0.32, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    o.connect(g); g.connect(this.musicGain); o.start(t); o.stop(t + 0.3);
+  },
+  noiseHit(t, type, freq, dur, vol) {
+    const c = this.ctx, n = c.createBufferSource(); n.buffer = this.noise;
+    const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq;
+    const g = c.createGain();
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    n.connect(f); f.connect(g); g.connect(this.musicGain);
+    n.start(t, Math.random()); n.stop(t + dur + 0.02);
+  },
+  hat(t, vol) { this.noiseHit(t, 'highpass', 7500, 0.05, vol); },
+  snare(t) { this.noiseHit(t, 'bandpass', 1800, 0.18, 0.12); this.voice('triangle', 190, t, 0.1, 0.05, 2000); },
   setMuted(m) {
     this.muted = m;
     store.set('neonheat.muted', m ? '1' : '0');
@@ -389,6 +478,7 @@ const Sound = {
   },
   heat() { this.tone('square', 440, 440, 0.12, 0.1); this.tone('square', 660, 660, 0.16, 0.1, 0.14); },
   denied() { this.tone('square', 160, 120, 0.12, 0.08); },
+  whoosh() { this.burst(0.22, 'bandpass', 900, 3600, 0.22); this.tone('sine', 1320, 1760, 0.12, 0.05, 0.04); },
 };
 
 // =====================================================================
@@ -611,6 +701,8 @@ function setDistrict(idx) {
 function startGame() {
   Sound.init();
   resetRun();
+  Sound.music.level = 1;
+  Sound.startMusic();
   G.state = 'play';
   ui.start.classList.add('hidden');
   ui.over.classList.add('hidden');
@@ -707,7 +799,12 @@ function explosion(x, y, big = true) {
   }
   addParticle({ x, y, vx: 0, vy: 0, life: 0.45, max: 0.45, size: 6, color: '#ffcf70', glow: true, ring: true, drag: 0, grow: 260 });
 }
-function popup(x, y, text, color = '#fff') { popups.push({ x, y, text, color, life: 1.3, max: 1.3 }); }
+// Score popups float above the player (so you see the result even when it happened off-screen),
+// stacking upward when several land at once.
+function popup(x, y, text, color = '#fff') {
+  for (const q of popups) if (q.dy > -48) q.dy -= 18;
+  popups.push({ dy: -30, text, color, life: 1.3, max: 1.3 });
+}
 function shake(v) { G.shake = Math.max(G.shake, v); }
 function vibrate(ms) {
   // Touch devices only, and only once the page has had a real tap (Chrome logs an error otherwise).
@@ -745,6 +842,7 @@ function gameOver(reason) {
   shake(24); flash('hit'); vibrate([80, 40, 120]);
   Sound.crash(true);
   G.score = Math.floor(G.time * 10) + G.wreckScore + G.driftBonus;
+  Sound.stopMusic(1.2);
   updateHud();
 }
 
@@ -961,11 +1059,14 @@ function spawnRoadblock() {
     const half = roadW / 2;
     const side = Math.random() < 0.5 ? -1 : 1;
     const n = Math.max(2, Math.round((roadW * 0.6) / 29));
+    const phase = rand(0, TAU);
     for (let k = 0; k < n; k++) {
       const off = side * (half - 15 - k * 29);
       const x = vertical ? cx + off : cx;
       const y = vertical ? cy : cy + off;
       const c = makeCop(x, y, vertical ? (k % 2 ? 0 : Math.PI) : (k % 2 ? Math.PI / 2 : -Math.PI / 2), 'block');
+      // The whole line slides into its gap and back, so the gap moves (but never closes).
+      c.sway = { bx: x, by: y, ax: vertical ? -side : 0, ay: vertical ? 0 : -side, t: phase };
       cops.push(c);
     }
     return true;
@@ -1048,7 +1149,6 @@ function slideAlongWalls(p, dt) {
     p.x += hit.nx * (hit.depth + 0.25); p.y += hit.ny * (hit.depth + 0.25);
     const vn = p.vx * hit.nx + p.vy * hit.ny;
     if (vn >= 0) continue;
-    if (p.trk && vn < -20) p.trk.scraped = true; // a wall touch voids the corner bonus
     const speed = Math.hypot(p.vx, p.vy);
     const tx = -hit.ny, ty = hit.nx;
     const vt = p.vx * tx + p.vy * ty;
@@ -1131,27 +1231,6 @@ function updatePlayer(dt) {
   p.drifting = p.slip > 0.3 && speed > 140;
 
   slideAlongWalls(p, dt);
-
-  // Clean-corner bonus. Guarded so it can't be farmed: roughly 90° (72-108°), on a road (not
-  // the plaza), done within 1s, never below 150 speed, no wall touch, lined up with the road
-  // afterwards, and only once per intersection in a row.
-  if (Math.abs(input) > 0.5) {
-    if (!p.trk) p.trk = { a0: p.a, t: 0, minSp: speed, scraped: false };
-    p.trk.t += dt;
-    p.trk.minSp = Math.min(p.trk.minSp, Math.hypot(p.vx, p.vy));
-  } else if (p.trk) {
-    const k = p.trk;
-    p.trk = null;
-    const turned = Math.abs(angDiff(k.a0, p.a));
-    const axisOff = Math.abs(angDiff(p.a, Math.round(p.a / (Math.PI / 2)) * (Math.PI / 2)));
-    const key = Math.round((p.x - map.aw / 2) / map.PX) + ',' + Math.round((p.y - map.sw / 2) / map.PY);
-    if (G.state === 'play' && turned > 1.25 && turned < 1.9 && k.t < 1 && k.minSp > 150 && !k.scraped &&
-        axisOff < 0.3 && !map.inPark(p.x, p.y) && key !== p.lastCornerKey) {
-      p.lastCornerKey = key;
-      G.driftBonus += CORNER_POINTS;
-      popup(p.x, p.y - 24, 'CORNER +' + CORNER_POINTS, '#ffe14d');
-    }
-  }
 
   // Skid marks + smoke
   if (p.slip > 0.24 && speed > 130) {
@@ -1246,7 +1325,16 @@ function updateCop(c, dt) {
   c.hitCD = Math.max(0, c.hitCD - dt);
   c.oilImmune = Math.max(0, c.oilImmune - dt);
   if (c.static) {
-    if (c.wrecked) c.wreckT -= dt;
+    if (c.wrecked) { c.wreckT -= dt; c.vx = c.vy = 0; return; }
+    if (c.stall > 0) { c.stall -= dt; c.vx = c.vy = 0; return; } // an EMP freezes the sway too
+    if (c.sway) {
+      const w = c.sway, om = TAU / ROADBLOCK_PERIOD;
+      w.t += dt * om;
+      const off = ROADBLOCK_SWAY * (0.5 - 0.5 * Math.cos(w.t));
+      const v = ROADBLOCK_SWAY * 0.5 * Math.sin(w.t) * om;
+      c.x = w.bx + w.ax * off; c.y = w.by + w.ay * off;
+      c.vx = w.ax * v; c.vy = w.ay * v;
+    }
     return;
   }
   if (c.wrecked) {
@@ -1370,6 +1458,7 @@ function update(dt) {
       G.heat = h;
       showBanner('HEAT LEVEL ' + h);
       Sound.heat();
+      Sound.music.level = h;
       if (HEAT[h].roadblockEvery && G.roadblockT > HEAT[h].roadblockEvery) G.roadblockT = HEAT[h].roadblockEvery * 0.5;
     }
     G.powerCD = Math.max(0, G.powerCD - dt);
@@ -1463,6 +1552,30 @@ function update(dt) {
       const res = resolvePair(c, k);
       if (res && !k.knocked && res.rv > 50) knockCab(k);
     }
+  }
+
+  // Near misses: a vehicle passes within a few units at real closing speed without touching.
+  if (p.alive && G.state === 'play') {
+    const ps = Math.hypot(p.vx, p.vy);
+    const check = (c, kind) => {
+      const gap = Math.hypot(c.x - p.x, c.y - p.y) - p.r - c.r;
+      if (gap < NEAR_MISS_GAP && ps > 150) {
+        if (!c.nm) c.nm = { touched: false, rel: 0 };
+        if (gap < 2) c.nm.touched = true;
+        c.nm.rel = Math.max(c.nm.rel, Math.hypot(p.vx - c.vx, p.vy - c.vy));
+      } else if (c.nm && gap > NEAR_MISS_GAP + 14) {
+        const nm = c.nm; c.nm = null;
+        if (!nm.touched && nm.rel > NEAR_MISS_SPEED && !c.nmDone && !c.wrecked && !c.knocked) {
+          c.nmDone = true; // each vehicle pays once
+          const pts = NEAR_MISS_POINTS[kind];
+          G.driftBonus += pts;
+          popup(p.x, p.y, 'NEAR MISS +' + pts, '#ffe14d');
+          Sound.whoosh();
+        }
+      }
+    };
+    for (const c of cabs) check(c, 'cab');
+    for (const c of cops) if (!c.wrecked) check(c, 'cop');
   }
 
   // Oil puddles
@@ -1609,7 +1722,7 @@ function updateParticles(dt) {
     if (q.grow) q.size += q.grow * dt;
   }
   particles = particles.filter((q) => q.life > 0);
-  for (const q of popups) { q.life -= dt; q.y -= 30 * dt; }
+  for (const q of popups) { q.life -= dt; q.dy -= 30 * dt; }
   popups = popups.filter((q) => q.life > 0);
 }
 
@@ -2083,10 +2196,11 @@ function render(time) {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const q of popups) {
     ctx.globalAlpha = clamp(q.life / q.max * 1.5, 0, 1);
+    const qx = player.x, qy = player.y + q.dy;
     ctx.fillStyle = '#000';
-    ctx.fillText(q.text, q.x + 1.5, q.y + 1.5);
+    ctx.fillText(q.text, qx + 1.5, qy + 1.5);
     ctx.fillStyle = q.color;
-    ctx.fillText(q.text, q.x, q.y);
+    ctx.fillText(q.text, qx, qy);
   }
   ctx.globalAlpha = 1;
   ctx.restore();
@@ -2168,5 +2282,5 @@ for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
 requestAnimationFrame(frame);
 
 // Small debug hook for automated checks (harmless in production).
-window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, startGame, usePower, gameOver };
+window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, makeCab, spawnRoadblock, startGame, usePower, gameOver };
 })();
