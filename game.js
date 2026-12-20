@@ -666,7 +666,7 @@ const ui = {
 const hudCache = {};
 
 if (isTouch) {
-  ui.hint.textContent = 'Tap left / right to steer · big button = power-up';
+  ui.hint.textContent = 'Press and hold the left or right side of the screen to steer · tap the big button for your power-up';
   ui.restartHint.textContent = 'Tap RESTART to go again';
 }
 ui.bestStart.textContent = fmt(G.best);
