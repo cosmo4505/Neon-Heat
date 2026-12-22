@@ -342,7 +342,7 @@ class HarborMap {
           nx = m === dl ? -1 : m === dr ? 1 : 0; ny = nx ? 0 : m === dt ? -1 : 1; depth = m + r;
         }
       }
-      if (!best || depth > best.depth) best = { nx, ny, depth };
+      if (!best || depth > best.depth) best = { nx, ny, depth, kind: b.kind };
     }
     // Dock edges are barriers: slide along them like any other wall.
     const wet = this.waterAt(x, y);
@@ -357,7 +357,7 @@ class HarborMap {
     if (near && (wet || near.d2 < r * r)) {
       const d = Math.sqrt(near.d2), k = d < 1e-3 ? 0 : (wet ? -1 : 1) / d;
       const nx = k ? near.dx * k : -near.e.nx, ny = k ? near.dy * k : -near.e.ny, depth = wet ? r + d : r - d;
-      if (!best || depth > best.depth) best = { nx, ny, depth };
+      if (!best || depth > best.depth) best = { nx, ny, depth, kind: 'rail' };
     }
     return best;
   }
@@ -571,11 +571,17 @@ const Sound = {
     this.musicGain = c.createGain(); this.musicGain.gain.value = 0;
     this.musicFilter = c.createBiquadFilter(); this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 6000;
     this.musicGain.connect(this.musicFilter); this.musicFilter.connect(this.master);
+    // Dotted-eighth echo for the Harbor lead (in time with the beat).
+    this.echo = c.createDelay(1); this.echo.delayTime.value = 60 / 104 / 4 * 3;
+    const fb = c.createGain(); fb.gain.value = 0.38;
+    const wet = c.createGain(); wet.gain.value = 0.45;
+    this.echo.connect(fb); fb.connect(this.echo); this.echo.connect(wet); wet.connect(this.musicGain);
   },
 
   // ---- Music: a looping synthwave groove in A minor (Am - F - C - G), 104 BPM.
-  // Layers come in with the heat level: bass + pad, then kick, then hats/snare, then a lead arp.
-  music: { on: false, step: 0, next: 0, timer: null, level: 1 },
+  // Both maps share bass, chords and drums; each has its own lead and texture (see lead()).
+  // Heat adds layers: kick at 2, drums and a driving pulse at 3, an arp at 4, busier hats at 5.
+  music: { on: false, step: 0, next: 0, timer: null, level: 1, map: 'midtown' },
   startMusic() {
     if (!this.ctx) return;
     const m = this.music;
@@ -604,7 +610,7 @@ const Sound = {
     while (m.next < c.currentTime + 0.25) { this.playStep(m.step, m.next); m.step = (m.step + 1) % 256; m.next += s16; }
   },
   playStep(step, t) {
-    const L = this.music.level;
+    const L = this.music.level, harbor = this.music.map === 'harbor';
     const bar = Math.floor(step / 16) % 4, s = step % 16;
     const roots = [45, 41, 48, 43];               // A2 F2 C3 G2 (MIDI)
     const chords = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];
@@ -613,22 +619,38 @@ const Sound = {
     // Bass: driving eighths, octave jump on the off-beat (bright enough for phone/laptop speakers).
     if (s % 2 === 0) this.voice('sawtooth', hz(r + (s % 4 === 2 ? 12 : 0)), t, 0.17, 0.2, 1100);
     // Pad: one long chord per bar.
-    if (s === 0) for (const n of chords[bar]) this.voice('sawtooth', hz(n), t, 2.2, 0.06, 2200, 0.2);
-    // Lead hook: a short four-note figure on beats, every bar, from the start.
-    const hook = [[69, 72, 76, 74], [69, 72, 77, 76], [67, 72, 76, 79], [67, 71, 74, 79]][bar];
-    if (s % 4 === 0) this.voice('triangle', hz(hook[s / 4] + 12), t, 0.32, 0.09, 4000);
+    if (s === 0) for (const n of chords[bar]) this.voice('sawtooth', hz(n), t, 2.2, 0.06, harbor ? 1300 : 2200, 0.2);
+    this.lead(harbor, Math.floor(step / 16) % 8, s, t, chords[bar], hz);
     if (L >= 2 && s % 4 === 0) this.kick(t);
     if (L >= 3) {
-      if (s % 2 === 1) this.hat(t, s % 4 === 3 ? 0.05 : 0.025);
+      if (s % 2 === 1) this.hat(t, s % 4 === 3 ? 0.1 : 0.05);
       if (s === 4 || s === 12) this.snare(t);
+      if (s % 2 === 1) this.voice('sawtooth', hz(r + 12), t, 0.12, 0.26, 2400); // fills the bass out to driving sixteenths
     }
     if (L >= 4 && s % 2 === 0) {
       const arp = [0, 7, 12, 15, 12, 7, 3, 7];
       const base = chords[bar][0] + 12;
-      this.voice('square', hz(base + arp[(s / 2) % 8] - (arp[(s / 2) % 8] === 15 && bar % 2 ? 1 : 0)), t, 0.13, 0.06, 2600);
+      this.voice(harbor ? 'sawtooth' : 'square', hz(base + arp[(s / 2) % 8] - (arp[(s / 2) % 8] === 15 && bar % 2 ? 1 : 0)), t, 0.13, 0.06, 2600);
     }
+    if (L >= 5 && s % 2 === 0) this.hat(t, 0.02);
   },
-  voice(type, f, t, dur, vol, cutoff, attack = 0.005) {
+  // The part that tells the maps apart. Eight-bar phrases over the shared four-chord loop.
+  lead(harbor, bar, s, t, chord, hz) {
+    if (harbor) {
+      // Slow, lonely melody with an echo, plus a faint clink of metal on the off-beats.
+      const tune = [[[0, 76, 8], [8, 72, 7]], [[0, 69, 11], [12, 72, 4]], [[0, 67, 6], [8, 76, 8]], [[0, 74, 14]],
+        [[0, 81, 8], [8, 79, 7]], [[0, 77, 8], [8, 72, 7]], [[0, 76, 6], [6, 74, 4], [10, 72, 6]], [[0, 71, 15]]][bar];
+      for (const [at, n, len] of tune) if (at === s) this.voice('sawtooth', hz(n), t, len * 0.15, 0.11, 1700, 0.05, this.echo);
+      if (s === 6 || (s === 14 && bar % 2)) for (const [k, v] of [[1, 0.035], [2.76, 0.022], [5.4, 0.01]]) this.voice('sine', hz(chord[s === 6 ? 2 : 1] + 12) * k, t, 0.5 / Math.sqrt(k), v, 9000);
+      return;
+    }
+    // Bright four-note hook on the beat, answered by a second half, with off-beat city stabs.
+    const hook = [[69, 72, 76, 74], [69, 72, 77, 76], [67, 72, 76, 79], [67, 71, 74, 79],
+      [76, 72, 69, 72], [77, 76, 72, 69], [79, 76, 72, 76], [74, 71, 74, 67]][bar];
+    if (s % 4 === 0) this.voice('triangle', hz(hook[s / 4] + 12), t, 0.32, 0.09, 4000);
+    if (bar % 2 && (s === 6 || s === 14)) for (const n of chord) this.voice('square', hz(n + 12), t, 0.09, 0.022, 3200);
+  },
+  voice(type, f, t, dur, vol, cutoff, attack = 0.005, send = null) {
     const c = this.ctx;
     const o = c.createOscillator(); o.type = type; o.frequency.value = f;
     const fl = c.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = cutoff;
@@ -637,6 +659,7 @@ const Sound = {
     g.gain.exponentialRampToValueAtTime(vol, t + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     o.connect(fl); fl.connect(g); g.connect(this.musicGain);
+    if (send) g.connect(send);
     o.start(t); o.stop(t + dur + 0.05);
   },
   kick(t) {
@@ -654,7 +677,7 @@ const Sound = {
     n.start(t, Math.random()); n.stop(t + dur + 0.02);
   },
   hat(t, vol) { this.noiseHit(t, 'highpass', 7500, 0.05, vol * 2); },
-  snare(t) { this.noiseHit(t, 'bandpass', 1800, 0.18, 0.24); this.voice('triangle', 190, t, 0.1, 0.1, 2000); },
+  snare(t) { this.noiseHit(t, 'bandpass', 1800, 0.18, 0.42); this.voice('triangle', 190, t, 0.1, 0.1, 2000); },
   setMuted(m) {
     this.muted = m;
     store.set('neonheat.muted', m ? '1' : '0');
@@ -704,7 +727,40 @@ const Sound = {
     this.tone('sine', big ? 120 : 170, 32, big ? 0.7 : 0.35, big ? 0.8 : 0.5);
     if (big) this.burst(0.25, 'highpass', 3000, 6000, 0.25);
   },
-  scrape() { this.burst(0.14, 'bandpass', 3200, 1400, 0.16); },
+  // Wall contact, by what was hit: concrete, a hollow steel box, or a dock rail.
+  scrape(kind) {
+    if (kind === 'rail') {
+      this.burst(0.12, 'bandpass', 4200, 2600, 0.2);
+      for (const [f, v] of [[920, 0.11], [2540, 0.06]]) this.tone('sine', f, f * 0.985, 0.3, v);
+    } else if (kind) {
+      const k = rand(0.92, 1.08) * (kind === 'container' ? 1 : 0.8); // sheds, tanks and crane legs ring lower
+      for (const [f, d, v] of [[196, 0.55, 0.22], [431, 0.45, 0.13], [742, 0.32, 0.08], [1187, 0.22, 0.05]]) this.tone('triangle', f * k, f * k * 0.97, d, v);
+      this.burst(0.09, 'bandpass', 2400, 900, 0.22);
+    } else {
+      this.burst(0.16, 'highpass', 3800, 2200, 0.24); // grit
+      this.burst(0.1, 'bandpass', 1500, 700, 0.36);   // body
+    }
+  },
+  // Near-miss horns: a quick double beep from a cab, one deep air-horn blast from a truck.
+  horn(truck) {
+    const c = this.ctx; if (!c) return;
+    if (c.currentTime < (this.hornT || 0)) return;
+    this.hornT = c.currentTime + 0.5;
+    if (truck) for (const f of [233, 277, 349]) this.tone('sawtooth', f, f * 0.98, 0.5, 0.05, 0.05);
+    else for (const at of [0.05, 0.19]) for (const f of [494, 622]) this.tone('square', f, f, 0.1, 0.055, at);
+  },
+  steam() { this.burst(1.5, 'highpass', 5200, 2600, 0.13); },
+  foghorn() {
+    const c = this.ctx; if (!c) return;
+    const t = c.currentTime, f = c.createBiquadFilter(), g = c.createGain();
+    f.type = 'lowpass'; f.frequency.value = 620;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.05, t + 0.5);
+    g.gain.setValueAtTime(0.05, t + 1.7);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3.4);
+    for (const hz of [110, 110.7, 165]) { const o = c.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(hz, t); o.frequency.setTargetAtTime(hz * 0.94, t + 1.7, 0.6); o.connect(f); o.start(t); o.stop(t + 3.5); }
+    f.connect(g); g.connect(this.master);
+  },
   graze() { this.burst(0.2, 'bandpass', 2600, 700, 0.4); this.tone('square', 230, 80, 0.14, 0.12); },
   chime() {
     [880, 1175, 1568].forEach((f, i) => this.tone('sine', f, f, 0.28, 0.16, i * 0.07));
@@ -834,7 +890,7 @@ function resetRun() {
   player = makePlayer();
   cops = []; cabs = []; orbs = []; puddles = []; emps = []; skids = []; particles = []; popups = [];
   pads = new Map();
-  harborNav.t = 0; harborNav.chase = harborNav.ahead = null;
+  harborNav.fogT = 12; harborNav.t = 0; harborNav.chase = harborNav.ahead = null;
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
@@ -970,7 +1026,7 @@ function startGame() {
   Sound.init();
   if (D !== DISTRICTS[districtIdx]) setDistrict(districtIdx);
   resetRun();
-  Sound.music.level = 1;
+  Sound.music.level = 1; Sound.music.map = D.id;
   Sound.startMusic();
   G.state = 'play';
   ui.start.classList.add('hidden');
@@ -1290,6 +1346,7 @@ function wreckCop(c, why) {
   award(pts, why || 'WRECK', '#ffcf70');
   shake(onScreen(c.x, c.y, 0) ? 12 : 4);
   Sound.crash(true);
+  if (map.harbor && onScreen(c.x, c.y, 100)) Sound.steam();
   const chance = c.type === 'swat' ? 1 : c.type === 'block' ? 0.4 : 0.75;
   if (Math.random() < chance) orbs.push({ x: c.x, y: c.y, type: randomOrbType(), life: 14, t: 0 });
 }
@@ -1402,11 +1459,12 @@ function spawnCab(fx, fy, anywhere) {
 // =====================================================================
 // Harbor gameplay: police routing, trucks and spawning
 // =====================================================================
-const harborNav = { t: 0, chase: null, ahead: null };
+const harborNav = { t: 0, chase: null, ahead: null, fogT: 12 };
 const carNear = (x, y, r) => cops.some((c) => Math.hypot(c.x - x, c.y - y) < r) || cabs.some((c) => Math.hypot(c.x - x, c.y - y) < r + (c.half || 0));
 
 function harborTick(dt) {
   const p = player;
+  if (G.state === 'play' && (harborNav.fogT -= dt) <= 0) { Sound.foghorn(); harborNav.fogT = rand(28, 50); }
   harborNav.t -= dt;
   if (harborNav.t <= 0 || !harborNav.chase) {
     harborNav.t = 0.25;
@@ -1614,7 +1672,7 @@ function slideAlongWalls(p, dt) {
     p.wall = { t: 0.1, sign, nx: hit.nx, ny: hit.ny, angle: Math.atan2(ty * sign, tx * sign) };
     if (-vn > 60 && p.scrapeCD <= 0) {
       sparks(p.x - hit.nx * p.r, p.y - hit.ny * p.r, 6, '#ffd27a', 160);
-      Sound.scrape();
+      Sound.scrape(hit.kind);
       shake(2);
       p.scrapeCD = 0.25;
     }
@@ -2056,6 +2114,7 @@ function update(dt) {
           c.nmDone = true; // each vehicle pays once
           award(NEAR_MISS_POINTS[kind], 'NEAR MISS', '#ffe14d', 'bonus');
           Sound.whoosh();
+          if (kind === 'cab') Sound.horn(c.truck);
         }
       }
     };
