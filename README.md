@@ -10,6 +10,11 @@ Survive as heat climbs from 1 to 5 stars: faster cruisers, SWAT vans and roadblo
 
 **Power-ups:** Nitro Ram (2s invulnerable boost that wrecks cops), Oil Slick (spins out chasers), EMP Pulse (stalls nearby cops for 3s). Wrecked cops and glowing street pads drop orbs that refill a charge or swap your gadget.
 
+**Garage:** every score you bank adds to your career points, which unlock cars. All stats live in `CARS` in `game.js`.
+- **Interceptor** (starter): 3 armor, 2 charges, balanced.
+- **Volt** (25,000 career points): faster, 2 armor, 4 charges, and a magnet that pulls in a nearby power-up every 7s (it skips orbs you can't use, or that would swap out a loaded power-up).
+- **Enforcer** (100,000 career points): slower and wider, 4 armor, 3s Nitro Ram, and it smashes through traffic without damage.
+
 **Districts**
 - **Midtown:** a street grid of avenues, blocks and park plazas with yellow cabs.
 - **Harbor:** container yards, drift plazas and piers over open water, joined by narrow drawbridges. Dock edges are solid barriers, so you slide along them like any other wall.

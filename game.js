@@ -582,8 +582,6 @@ const EMP_RADIUS = 400;
 const EMP_STALL = 3.0;
 const OIL_LIFE = 9;
 const SKID_LIFE = 3.5;
-const MAX_CHARGES = 3;
-const MAX_ARMOR = 3;
 const NEAR_MISS_GAP = 9;     // max space between bodies that counts as a near miss
 const NEAR_MISS_SPEED = 150; // min closing speed (overtaking slow traffic doesn't count)
 const NEAR_MISS_POINTS = { cab: 25, cop: 40 };
@@ -603,6 +601,31 @@ const ASSIST_ANGLE = 0.26;  // ~15°: with no input, the nose eases onto the nea
 const COP_SEP = 90;         // cops steer apart inside this distance
 const ROLE_CYCLE = ['chase', 'intercept', 'chase', 'flank', 'chase', 'intercept'];
 const ORB_INTERVAL = [7, 6, 5, 4.5, 4]; // seconds between street orbs, per heat level
+
+// =====================================================================
+// Garage. The Interceptor is the baseline every map is tuned around; the others trade against it.
+// Cars unlock with career points: the total of every score ever banked, on any map.
+// =====================================================================
+const CARS = [
+  {
+    id: 'interceptor', name: 'INTERCEPTOR', need: 0, glow: 'pink', color: '#ff2bd6', trim: '#20e3ff', body: '#1a0626',
+    armor: 3, charges: 2, maxCharges: 3, speed: BASE_MAX, corner: CORNER_SPEED, accel: ACCEL, turn: TURN, response: 14, nitro: NITRO_TIME,
+    r: 11, len: 32, wid: 17, mass: 1,
+    bars: [0.7, 0.9], perk: 'Balanced all-rounder',
+  },
+  {
+    id: 'volt', name: 'VOLT', need: 25000, glow: 'lime', color: '#c8ff3a', trim: '#20e3ff', body: '#0d1a08',
+    armor: 2, charges: 4, maxCharges: 4, speed: 270, corner: 196, accel: 390, turn: 4.85, response: 15, nitro: NITRO_TIME,
+    r: 11, len: 34, wid: 17, mass: 1, magnet: { range: 420, every: 7 },
+    bars: [0.95, 0.95], perk: 'Magnet grabs a nearby power-up every 7s',
+  },
+  {
+    id: 'enforcer', name: 'ENFORCER', need: 100000, glow: 'red', color: '#ff3b4e', trim: '#ffe9e0', body: '#1f070b',
+    armor: 4, charges: 2, maxCharges: 3, speed: 242, corner: 182, accel: 290, turn: 4.4, response: 10, nitro: 3,
+    r: 13, len: 38, wid: 22, mass: 1.6, smash: true,
+    bars: [0.55, 0.65], perk: 'Smashes through traffic · Nitro Ram lasts 3s',
+  },
+];
 
 // Heat levels 1..5
 const HEAT = [
@@ -907,6 +930,8 @@ const Sound = {
     this.tone('triangle', 2349, 2349, 0.4, 0.05, 0.21);
   },
   nitro() { this.burst(1.3, 'highpass', 250, 3400, 0.35); this.tone('sawtooth', 80, 260, 1.1, 0.1); },
+  magnet() { this.tone('sine', 340, 1250, 0.22, 0.12); this.tone('triangle', 680, 2500, 0.2, 0.04); },
+  smash() { this.burst(0.28, 'lowpass', 1500, 180, 0.6); this.tone('square', 130, 45, 0.2, 0.16); },
   oil() { this.tone('sine', 320, 55, 0.4, 0.35); this.burst(0.35, 'lowpass', 900, 150, 0.3); },
   emp() {
     this.tone('sine', 1500, 50, 1.0, 0.4);
@@ -922,7 +947,7 @@ const Sound = {
 // Canvas & glow sprites
 // =====================================================================
 const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
+let ctx = canvas.getContext('2d'); // swapped briefly to draw the garage pictures
 let W = 0, H = 0, DPR = 1, SCALE = 1;
 let vignette = null;
 
@@ -940,7 +965,7 @@ function makeGlow(r, g, b) {
 const GLOW = {
   red: makeGlow(255, 30, 60), blue: makeGlow(40, 110, 255), white: makeGlow(255, 245, 225),
   orange: makeGlow(255, 130, 30), cyan: makeGlow(32, 227, 255), green: makeGlow(90, 255, 170),
-  purple: makeGlow(178, 107, 255), yellow: makeGlow(255, 225, 77), pink: makeGlow(255, 43, 214),
+  purple: makeGlow(178, 107, 255), yellow: makeGlow(255, 225, 77), lime: makeGlow(200, 255, 58), pink: makeGlow(255, 43, 214),
 };
 function glow(name, x, y, rad, alpha) {
   ctx.globalAlpha = alpha;
@@ -977,9 +1002,36 @@ let D = DISTRICTS[districtIdx];
 let PAL = D.palette;
 let map = makeMap(D);
 
-// Each map keeps its own high score. Midtown uses the original key, so older scores carry over.
-const bestKey = (d) => (d.id === 'midtown' ? 'neonheat.best' : 'neonheat.best.' + d.id);
-const loadBest = (d) => parseInt(store.get(bestKey(d), '0'), 10) || 0;
+// Every car keeps its own high score on every map. Scores from before the garage belong to the
+// Interceptor, and Midtown uses the original key, so older scores carry over.
+const bestKey = (d, car) => 'neonheat.best' + (car.id === 'interceptor' ? (d.id === 'midtown' ? '' : '.' + d.id) : '.' + d.id + '.' + car.id);
+const bests = {}; // in-memory copy, so scores last the session even if storage is blocked
+const loadBest = (d, car) => (bests[bestKey(d, car)] ??= parseInt(store.get(bestKey(d, car), '0'), 10) || 0);
+function saveBest(d, car, score) { bests[bestKey(d, car)] = score; store.set(bestKey(d, car), score); }
+
+// ---- Garage and career ----
+// Everything also lives in memory, so the garage works for the session even if storage is blocked.
+const toCount = (v) => Math.max(0, parseInt(v, 10) || 0);
+const career = {
+  // First visit since the garage was added: earlier high scores count towards the unlocks.
+  points: toCount(store.get('neonheat.career', DISTRICTS.reduce((n, d) => n + loadBest(d, CARS[0]), 0))),
+  unlocked: new Set(String(store.get('neonheat.unlocked', '')).split(',')),
+};
+function saveCareer() { // returns the cars this just unlocked
+  const fresh = CARS.filter((c) => career.points >= c.need && !career.unlocked.has(c.id));
+  for (const c of fresh) career.unlocked.add(c.id);
+  store.set('neonheat.career', career.points);
+  store.set('neonheat.unlocked', CARS.filter((c) => career.unlocked.has(c.id)).map((c) => c.id).join(','));
+  return fresh;
+}
+function bankCareer(score) {
+  career.points = Math.max(career.points, toCount(store.get('neonheat.career', 0))) + score; // another tab may have banked too
+  return saveCareer();
+}
+saveCareer();
+const isUnlocked = (c) => career.unlocked.has(c.id);
+let CAR = CARS.find((c) => c.id === store.get('neonheat.car', '') && isUnlocked(c)) || CARS[0]; // car for the next run
+let viewCar = CAR; // car shown on the start screen (may still be locked)
 
 const G = {
   state: 'start', paused: false, time: 0, clock: 0,
@@ -987,7 +1039,6 @@ const G = {
   heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
   copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, combo: 0, comboT: 0,
   shake: 0, overT: 0, overShown: false, reason: '',
-  best: loadBest(D),
 };
 const cam = { x: map.start.x, y: map.start.y };
 let player = null;
@@ -998,8 +1049,8 @@ function makePlayer() {
   const s = map.start;
   return {
     x: s.x, y: s.y, a: s.a, vx: Math.cos(s.a) * 150, vy: Math.sin(s.a) * 150,
-    r: 11, len: 32, wid: 17, steer: 0, steerHold: 0, slip: 0, drifting: false,
-    armor: 3, invuln: 0, alive: true, wheels: null,
+    car: CAR, r: CAR.r, len: CAR.len, wid: CAR.wid, mass: CAR.mass, steer: 0, steerHold: 0, slip: 0, drifting: false,
+    armor: CAR.armor, invuln: 0, alive: true, wheels: null,
   };
 }
 
@@ -1034,7 +1085,7 @@ function resetRun() {
   harborNav.fogT = 12; harborNav.t = 0; harborNav.chase = harborNav.ahead = null;
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
-    heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
+    heat: 1, gadget: 'nitro', charges: CAR.charges, powerCD: 0, nitroT: 0, magnetT: 1,
     copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, combo: 0, comboT: 0, shake: 0, overT: 0, overShown: false, reason: '',
   });
   cam.x = player.x; cam.y = player.y;
@@ -1057,8 +1108,8 @@ window.addEventListener('keydown', (e) => {
     if (G.state === 'play' && !e.repeat) usePower();
   } else if (k === 'm' || k === 'M') toggleMute();
   else if (k === 'Enter' || k === 'r' || k === 'R') {
-    if (G.state === 'start' && k === 'Enter') startGame();
-    else if (G.state === 'over' && G.overShown && e.target !== ui.menu && e.target !== ui.overDistrictBtn) startGame();
+    if (G.state === 'start' && k === 'Enter' && !(e.target.closest && e.target.closest('.car'))) startGame();
+    else if (G.state === 'over' && G.overShown && e.target !== ui.menu && e.target !== ui.overDistrictBtn && e.target !== ui.overCarBtn) startGame();
   } else if (k === 'Escape' && G.state === 'over' && G.overShown) goToMenu();
 });
 window.addEventListener('keyup', (e) => {
@@ -1099,12 +1150,14 @@ const ui = {
   overDistrictBtn: $('overDistrictBtn'), overDistrict: $('overDistrict'),
   district: $('districtBtn'), districtName: $('districtName'), bestStart: $('bestStart'),
   finalScore: $('finalScore'), finalWrecked: $('finalWrecked'), finalBest: $('finalBest'), finalBestLabel: $('finalBestLabel'), bestLabel: $('bestLabel'),
+  garage: $('garage'), cars: $('cars'), carStats: $('carStats'), carPerk: $('carPerk'), carGoal: $('carGoal'), carBar: $('carBar'),
+  overCarBtn: $('overCarBtn'), overCar: $('overCar'), unlock: $('unlock'), careerLine: $('careerLine'),
   newBest: $('newBest'), reason: $('overReason'), hint: $('controlHint'), restartHint: $('restartHint'),
 };
 const hudCache = {};
 function showStartBest() {
-  ui.bestLabel.textContent = D.name + ' HIGH SCORE';
-  ui.bestStart.textContent = fmt(G.best);
+  ui.bestLabel.textContent = `${D.name} · ${viewCar.name} BEST`;
+  ui.bestStart.textContent = fmt(loadBest(D, viewCar));
 }
 
 if (isTouch) {
@@ -1135,7 +1188,61 @@ ui.district.addEventListener('click', () => { nextDistrict(); setDistrict(distri
 // On the game over screen the crash scene keeps playing, so the new map loads on RESTART.
 ui.overDistrictBtn.addEventListener('click', () => { nextDistrict(); ui.overDistrictBtn.blur(); });
 
+function chooseCar(c) {
+  viewCar = c;
+  if (isUnlocked(c)) { CAR = c; store.set('neonheat.car', c.id); }
+  showGarage();
+}
+const pips = (n) => '<i></i>'.repeat(n);
+const nextUnlock = () => CARS.find((c) => !isUnlocked(c));
+function showGarage() {
+  const c = viewCar, open = isUnlocked(c);
+  for (const el of ui.cars.children) {
+    const k = CARS[el.dataset.i];
+    el.classList.toggle('sel', k === c);
+    el.classList.toggle('locked', !isUnlocked(k));
+    el.setAttribute('aria-pressed', k === c);
+    el.setAttribute('aria-label', k.name + (isUnlocked(k) ? '' : ', locked'));
+  }
+  showStartBest();
+  ui.garage.style.setProperty('--cc', c.color);
+  ui.carStats.innerHTML = `<span>SPEED</span><u><i style="width:${c.bars[0] * 100}%"></i></u><span>ARMOR</span><em>${pips(c.armor)}</em>`
+    + `<span>HANDLING</span><u><i style="width:${c.bars[1] * 100}%"></i></u><span>CHARGES</span><em>${pips(c.charges)}</em>`;
+  ui.carPerk.textContent = c.perk;
+  const goal = open ? nextUnlock() : c;
+  ui.carGoal.classList.toggle('hidden', !goal); ui.carBar.parentNode.classList.toggle('hidden', !goal); // nothing left to unlock
+  if (goal) {
+    ui.carGoal.textContent = `${open ? 'NEXT: ' : ''}${goal.name} · ${fmt(career.points)} / ${fmt(goal.need)} CAREER POINTS`;
+    ui.carBar.style.width = clamp(career.points / goal.need, 0, 1) * 100 + '%';
+  }
+  ui.play.disabled = !open;
+  ui.play.textContent = open ? 'PLAY' : 'LOCKED';
+  ui.overCar.textContent = CAR.name;
+  ui.overCarBtn.classList.toggle('hidden', CARS.filter(isUnlocked).length < 2);
+}
+function buildGarage() {
+  CARS.forEach((c, i) => {
+    const b = document.createElement('button'), art = document.createElement('canvas'), name = document.createElement('span');
+    b.className = 'car'; b.dataset.i = i; b.style.setProperty('--cc', c.color);
+    art.width = 168; art.height = 100; name.textContent = c.name;
+    b.append(art, name); ui.cars.append(b);
+    b.addEventListener('click', () => { chooseCar(c); b.blur(); });
+    const main = ctx;
+    ctx = art.getContext('2d');
+    ctx.translate(84, 50); ctx.scale(3.3, 3.3);
+    drawCar({ x: 0, y: 0, a: 0, len: c.len, wid: c.wid }, carStyle(c, false));
+    ctx = main;
+  });
+  showGarage();
+}
+ui.overCarBtn.addEventListener('click', () => {
+  const own = CARS.filter(isUnlocked);
+  chooseCar(own[(own.indexOf(CAR) + 1) % own.length]);
+  ui.overCarBtn.blur();
+});
+
 function goToMenu() {
+  viewCar = CAR; showGarage();
   resetRun();
   setDistrict(districtIdx);
   player.alive = false;
@@ -1159,11 +1266,12 @@ ui.power.addEventListener('pointerleave', unpress);
 function setDistrict(idx) {
   D = DISTRICTS[idx]; PAL = D.palette; map = makeMap(D); harborNav.chase = null;
   ui.districtName.textContent = D.name;
-  G.best = loadBest(D); showStartBest();
+  showStartBest();
   cabs = []; cam.x = map.start.x; cam.y = map.start.y;
 }
 
 function startGame() {
+  if (G.state === 'start' && !isUnlocked(viewCar)) { Sound.denied(); return; } // previewing a locked car
   Sound.init();
   if (D !== DISTRICTS[districtIdx]) setDistrict(districtIdx);
   resetRun();
@@ -1206,7 +1314,7 @@ function updateHud() {
 
   if (hudCache.armor !== player.armor) {
     hudCache.armor = player.armor;
-    [...ui.armor.children].forEach((el, i) => el.classList.toggle('off', i >= player.armor));
+    ui.armor.innerHTML = Array.from({ length: player.car.armor }, (_, i) => `<span class="${i >= player.armor ? 'off' : ''}"></span>`).join('');
     ui.armor.classList.toggle('low', player.armor === 1);
   }
 
@@ -1218,7 +1326,7 @@ function updateHud() {
     ui.gadget.querySelector('.gadget-icon').innerHTML = g.svg;
     ui.gadget.querySelector('.gadget-name').textContent = g.name;
     let p = '';
-    for (let i = 0; i < MAX_CHARGES; i++) p += `<i class="${i < G.charges ? '' : 'off'}"></i>`;
+    for (let i = 0; i < player.car.maxCharges; i++) p += `<i class="${i < G.charges ? '' : 'off'}"></i>`;
     ui.gadget.querySelector('.gadget-pips').innerHTML = p;
     ui.gadget.classList.toggle('empty', G.charges === 0);
     ui.power.style.setProperty('--gc', g.color);
@@ -1338,6 +1446,7 @@ function gameOver(reason) {
   shake(24); flash('hit'); vibrate([80, 40, 120]);
   Sound.crash(true);
   G.score = Math.floor(G.time * 10) + G.wreckScore + G.driftBonus;
+  G.unlocks = bankCareer(G.score); // saved at the crash, so closing the page early loses nothing
   Sound.stopMusic(1.2);
   updateHud();
 }
@@ -1345,14 +1454,20 @@ function gameOver(reason) {
 function showGameOver() {
   G.overShown = true;
   const score = Math.floor(G.score);
-  const isBest = score > G.best;
-  if (isBest) { G.best = score; store.set(bestKey(D), score); }
+  const car = player.car, isBest = score > loadBest(D, car);
+  if (isBest) saveBest(D, car, score);
   ui.finalScore.textContent = fmt(score);
   ui.finalWrecked.textContent = fmt(G.wrecked);
-  ui.finalBest.textContent = fmt(G.best);
-  ui.finalBestLabel.textContent = D.name + ' HIGH SCORE';
+  ui.finalBest.textContent = fmt(loadBest(D, car));
+  ui.finalBestLabel.textContent = `${D.name} · ${car.name} BEST`;
   ui.newBest.classList.toggle('hidden', !isBest);
   ui.reason.textContent = G.reason;
+  const next = nextUnlock();
+  ui.unlock.textContent = G.unlocks.map((c) => c.name).join(' + ') + ' UNLOCKED!';
+  ui.unlock.classList.toggle('hidden', !G.unlocks.length);
+  ui.careerLine.textContent = next ? `NEXT CAR: ${next.name} · ${fmt(career.points)} / ${fmt(next.need)}` : '';
+  ui.careerLine.classList.toggle('hidden', !next);
+  showGarage();
   ui.over.classList.remove('hidden');
   ui.power.classList.add('hidden');
   if (!isTouch) ui.restart.focus({ preventScroll: true });
@@ -1366,7 +1481,7 @@ function usePower() {
   const p = player;
   const fx = Math.cos(p.a), fy = Math.sin(p.a);
   if (G.gadget === 'nitro') {
-    G.nitroT = NITRO_TIME;
+    G.nitroT = p.car.nitro;
     Sound.nitro(); flash('nitro'); shake(5);
     const sp = Math.hypot(p.vx, p.vy);
     if (sp < BASE_MAX) { p.vx += fx * 160; p.vy += fy * 160; }
@@ -1390,9 +1505,9 @@ function usePower() {
 function applyOrb(type) {
   Sound.chime();
   if (type === 'repair') {
-    // Applies instantly; never exceeds MAX_ARMOR (a full tank pays a small bonus instead).
-    if (player.armor < MAX_ARMOR) {
-      player.armor = Math.min(MAX_ARMOR, player.armor + 1);
+    // Applies instantly; never exceeds the car's armor (a full tank pays a small bonus instead).
+    if (player.armor < player.car.armor) {
+      player.armor = Math.min(player.car.armor, player.armor + 1);
       popup(player.x, player.y - 26, '+1 ARMOR', ORB_COLORS.repair);
     } else {
       G.wreckScore += 100;
@@ -1401,10 +1516,10 @@ function applyOrb(type) {
     return;
   }
   if (type === 'charge') {
-    G.charges = Math.min(MAX_CHARGES, G.charges + 1);
+    G.charges = Math.min(player.car.maxCharges, G.charges + 1);
     popup(player.x, player.y - 26, '+1 CHARGE', ORB_COLORS.charge);
   } else if (type === G.gadget) {
-    G.charges = Math.min(MAX_CHARGES, G.charges + 1);
+    G.charges = Math.min(player.car.maxCharges, G.charges + 1);
     popup(player.x, player.y - 26, '+1 ' + GADGETS[type].name, ORB_COLORS[type]);
   } else {
     G.gadget = type;
@@ -1412,6 +1527,32 @@ function applyOrb(type) {
     popup(player.x, player.y - 26, GADGETS[type].name, ORB_COLORS[type]);
   }
 }
+// Volt's magnet. It skips orbs that would be wasted, and ones that would swap out a loaded
+// power-up, so what you carry stays your choice. Grabbing those by driving over them still works.
+function magnetWants(o) {
+  if (o.type === 'repair') return player.armor < player.car.armor;
+  if (o.type === 'charge' || o.type === G.gadget) return G.charges < player.car.maxCharges;
+  return G.charges === 0;
+}
+function magnetTick(dt) {
+  const p = player, m = p.car.magnet;
+  G.magnetT = Math.max(0, G.magnetT - dt);
+  if (G.magnetT <= 0 && !orbs.some((o) => o.pull && o.life > 0)) {
+    let best = null, bd = m.range;
+    for (const o of orbs) {
+      const d = Math.hypot(o.x - p.x, o.y - p.y);
+      if (o.life > 0 && d < bd && magnetWants(o)) { best = o; bd = d; }
+    }
+    if (best) { best.pull = 1; G.magnetT = m.every; Sound.magnet(); }
+  }
+  for (const o of orbs) {
+    if (!o.pull || o.life <= 0) continue;
+    o.pull += dt; o.life = Math.max(o.life, 3.2);
+    const dx = p.x - o.x, dy = p.y - o.y, d = Math.hypot(dx, dy) || 1, s = Math.min(d, 620 * o.pull * dt);
+    o.x += dx / d * s; o.y += dy / d * s;
+  }
+}
+
 // Gadget orbs come from a shuffled bag so all three power-ups show up regularly.
 let gadgetBag = [];
 function randomOrbType() {
@@ -1965,7 +2106,7 @@ function updatePlayer(dt) {
     return;
   }
   const input = steerInput();
-  p.steer += (input - p.steer) * Math.min(1, dt * 14);
+  p.steer += (input - p.steer) * Math.min(1, dt * p.car.response);
   p.bumpT = Math.max(0, (p.bumpT || 0) - dt);
   p.blockGrace = Math.max(0, (p.blockGrace || 0) - dt);
   if (p.wall) p.wall.t -= dt;
@@ -1980,13 +2121,13 @@ function updatePlayer(dt) {
   const speed = Math.hypot(p.vx, p.vy);
   const nitro = G.nitroT > 0;
   const sand = onSand(p);
-  const max = (nitro ? NITRO_MAX : BASE_MAX) * (sand ? SAND_SPEED : 1);
+  const max = (nitro ? NITRO_MAX : p.car.speed) * (sand ? SAND_SPEED : 1);
 
   // Corner assist: holding a turn eases off to CORNER_SPEED so the car fits the cross streets.
   const cornering = !nitro && Math.abs(input) > 0.5;
-  const cap = cornering ? Math.min(max, CORNER_SPEED) : max;
+  const cap = cornering ? Math.min(max, p.car.corner) : max;
   if (p.bumpT > 0) vf *= Math.exp(-5 * dt); // rolling back off a roadblock: engine off
-  else if (vf < cap) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
+  else if (vf < cap) vf += (nitro ? ACCEL * 2.4 : p.car.accel) * dt;
   else vf += (cap - vf) * Math.min(1, dt * (cornering ? 9 : 2.5));
 
   if (Math.abs(input) > 0.5 && speed > 160) p.steerHold = Math.min(1, p.steerHold + dt * 1.2);
@@ -2001,7 +2142,7 @@ function updatePlayer(dt) {
   // Steering never dies completely at low speed, so a stopped car can always turn itself out.
   const turnF = p.bumpT > 0 ? 1 : clamp(Math.abs(vf) / 90, input ? 0.6 : 0, 1);
   if (onWall) p.a += clamp(angDiff(p.a, p.wall.angle), -8 * dt, 8 * dt);
-  else p.a += p.steer * TURN * turnF * dt;
+  else p.a += p.steer * p.car.turn * turnF * dt;
 
   // Straighten assist: with no steering input, ease onto the nearest road axis and away from curbs.
   if (input === 0 && Math.abs(p.steer) < 0.25) {
@@ -2187,7 +2328,7 @@ function updateCop(c, dt) {
       // speed (reached at 500), so a straight line settles at a ~400 gap instead of escaping;
       // up close (and in turns) cops run at their normal speed, so weaving still shakes them.
       const pd = Math.hypot(player.x - c.x, player.y - c.y);
-      const chaseSpeed = Math.max(c.maxSpeed, BASE_MAX * 1.1);
+      const chaseSpeed = Math.max(c.maxSpeed, player.car.speed * 1.1);
       const catchUp = lerp(1, chaseSpeed / c.maxSpeed, clamp((pd - 300) / 200, 0, 1));
       // Interceptors/flankers that reach their spot ease off and wait.
       const arrive = c.role !== 'chase' && c.tDist < 70 ? 0.3 : 1;
@@ -2335,12 +2476,23 @@ function update(dt) {
       const dx = c.x + sp.x - p.x, dy = c.y + sp.y - p.y;
       if (dx * dx + dy * dy >= min * min) continue;
       const cfx = Math.cos(c.a), cfy = Math.sin(c.a);
+      const vx = p.vx, vy = p.vy;
       const res = resolveTraffic(p, c);
       if (!res) continue;
       if (nitro) {
         c.vx += res.nx * 300; c.vy += res.ny * 300;
         knockCab(c, rand(-7, 7));
         sparks(c.x, c.y, 10); Sound.graze(); shake(5);
+        continue;
+      }
+      if (p.car.smash) { // Enforcer: shoulders traffic aside for a little speed, never armor
+        if (!c.knocked) {
+          const keep = c.half ? 0.72 : 0.86;
+          p.vx = vx * keep; p.vy = vy * keep;
+          c.vx += res.nx * 260; c.vy += res.ny * 260;
+          knockCab(c, rand(-7, 7));
+          sparks(c.x, c.y, 12); Sound.smash(); shake(5);
+        }
         continue;
       }
       const toward = pfx * res.nx + pfy * res.ny;
@@ -2425,6 +2577,7 @@ function update(dt) {
   emps = emps.filter((e) => e.t < 0.7);
 
   // Orbs & pads
+  if (p.alive && p.car.magnet) magnetTick(dt);
   for (const o of orbs) {
     o.life -= dt; o.t += dt;
     if (p.alive && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
@@ -2446,7 +2599,7 @@ function update(dt) {
     // Rare armor repair: only while armor is missing, one at a time.
     G.repairT -= dt * (p.armor === 1 ? 1.5 : 1);
     if (G.repairT <= 0) {
-      if (p.alive && p.armor < MAX_ARMOR && !orbs.some((o) => o.repair && o.life > 0) && spawnStreetOrb('repair')) {
+      if (p.alive && p.armor < player.car.armor && !orbs.some((o) => o.repair && o.life > 0) && spawnStreetOrb('repair')) {
         G.repairT = rand(REPAIR_EVERY[0], REPAIR_EVERY[1]);
       } else G.repairT = 2;
     }
@@ -3255,7 +3408,8 @@ function drawCar(c, style) {
   rr(-L / 2 + 3, -Wd / 2 + 4, L, Wd, 4); ctx.fill();
   ctx.globalAlpha = style.alpha == null ? 1 : style.alpha;
   ctx.fillStyle = style.body;
-  rr(-L / 2, -Wd / 2, L, Wd, Wd * 0.3); ctx.fill();
+  if (style.path) style.path(L, Wd); else rr(-L / 2, -Wd / 2, L, Wd, Wd * 0.3);
+  ctx.fill();
   ctx.strokeStyle = style.glow;
   ctx.lineWidth = 4; ctx.globalAlpha *= 0.35; ctx.stroke();
   ctx.globalAlpha = style.alpha == null ? 1 : style.alpha;
@@ -3306,14 +3460,37 @@ function copStyle(c, time) {
   };
 }
 
+// Look of each getaway car: also used for the garage pictures.
+function carStyle(car, nitro, alpha = 1) {
+  const base = { body: car.body, glow: nitro ? '#ff8a2a' : car.color, stripe: nitro ? '#ffd35a' : car.trim, glass: 'rgba(25,10,45,0.95)', alpha };
+  if (car.id === 'volt') { // low wedge: pointed nose, wide tail, rear wing
+    base.stripe = null;
+    base.path = (L, Wd) => {
+      ctx.beginPath(); ctx.moveTo(L / 2, -Wd * 0.2);
+      ctx.quadraticCurveTo(L * 0.3, -Wd * 0.48, 0, -Wd * 0.42); ctx.lineTo(-L * 0.3, -Wd / 2); ctx.lineTo(-L / 2, -Wd * 0.4);
+      ctx.lineTo(-L / 2, Wd * 0.4); ctx.lineTo(-L * 0.3, Wd / 2); ctx.lineTo(0, Wd * 0.42);
+      ctx.quadraticCurveTo(L * 0.3, Wd * 0.48, L / 2, Wd * 0.2); ctx.closePath();
+    };
+    base.extra = (L, Wd) => {
+      ctx.strokeStyle = nitro ? '#ffd35a' : car.trim; ctx.lineWidth = 1.3;
+      ctx.beginPath(); ctx.moveTo(L * 0.44, 0); ctx.lineTo(L * 0.24, -Wd * 0.26); ctx.moveTo(L * 0.44, 0); ctx.lineTo(L * 0.24, Wd * 0.26); ctx.stroke();
+      ctx.fillStyle = nitro ? '#ff8a2a' : car.color; ctx.fillRect(-L / 2 - 1, -Wd / 2 - 1, 2.6, Wd + 2);
+    };
+  } else if (car.id === 'enforcer') { // slab-sided muscle: ram bar, twin stripes, hood intake, side armor
+    base.stripe = null;
+    base.extra = (L, Wd) => {
+      ctx.fillStyle = nitro ? '#ffd35a' : car.trim;
+      ctx.globalAlpha *= 0.85; ctx.fillRect(-L / 2 + 2, -4, L - 5, 2); ctx.fillRect(-L / 2 + 2, 2, L - 5, 2); ctx.globalAlpha = alpha;
+      ctx.fillStyle = '#050308'; ctx.fillRect(L * 0.26, -3.5, 6, 7);
+      ctx.fillStyle = nitro ? '#ff8a2a' : car.color; ctx.fillRect(L / 2 - 0.5, -Wd / 2 - 0.5, 3, Wd + 1);
+      ctx.fillRect(-L * 0.3, -Wd / 2 - 1.5, L * 0.5, 2); ctx.fillRect(-L * 0.3, Wd / 2 - 0.5, L * 0.5, 2);
+    };
+  }
+  return base;
+}
 function playerStyle(time) {
-  const nitro = G.nitroT > 0;
   const blink = player.invuln > 0 && Math.floor(time * 16) % 2 === 0;
-  return {
-    body: '#1a0626', glow: nitro ? '#ff8a2a' : '#ff2bd6',
-    stripe: nitro ? '#ffd35a' : '#20e3ff', glass: 'rgba(25,10,45,0.95)',
-    alpha: blink ? 0.35 : 1,
-  };
+  return carStyle(player.car, G.nitroT > 0, blink ? 0.35 : 1);
 }
 
 function headlight(x, y, a, len, spread, alpha) {
@@ -3420,7 +3597,15 @@ function render(time) {
     headlight(p.x + fx * p.len * 0.45, p.y + fy * p.len * 0.45, p.a, 240, 0.42, 0.26);
     glow('red', p.x - fx * p.len * 0.5, p.y - fy * p.len * 0.5, 16, 0.5);
     if (G.nitroT > 0) glow('orange', p.x - fx * p.len * 0.7, p.y - fy * p.len * 0.7, 46, 0.7);
-    glow('pink', p.x, p.y, 44, 0.18);
+    glow(p.car.glow, p.x, p.y, 44, 0.18);
+    if (p.car.magnet) { // the ring closes as the magnet recharges
+      const k = 1 - G.magnetT / p.car.magnet.every;
+      ctx.strokeStyle = p.car.color; ctx.lineWidth = 1.6; ctx.globalAlpha = k >= 1 ? 0.5 : 0.22;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 27, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke();
+      ctx.lineWidth = 2.5; ctx.globalAlpha = 0.55;
+      for (const o of orbs) if (o.pull) { ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(o.x, o.y); ctx.stroke(); }
+      ctx.globalAlpha = 1;
+    }
   }
   ctx.globalAlpha = 1;
   for (const c of cabs) {
@@ -3555,6 +3740,8 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+buildGarage();
+
 // Attract mode: cabs cruising around the start screen.
 player = makePlayer();
 player.alive = false;
@@ -3562,5 +3749,5 @@ for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
 requestAnimationFrame(frame);
 
 // Small debug hook for automated checks (harmless in production).
-window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, makeCab, spawnRoadblock, startGame, usePower, gameOver, goToMenu, setDistrict, get map() { return map; }, update };
+window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, career, CARS, chooseCar, get car() { return CAR; }, makeCab, spawnRoadblock, startGame, usePower, gameOver, goToMenu, setDistrict, get map() { return map; }, update };
 })();

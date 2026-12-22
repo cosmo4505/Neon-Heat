@@ -26,7 +26,7 @@
     </div>
     <div class="hud-block hud-right">
       <div class="label">ARMOR</div>
-      <div id="armor" class="armor"><span></span><span></span><span></span></div>
+      <div id="armor" class="armor"></div>
       <div id="gadget" class="gadget" title="Active power-up">
         <div class="gadget-icon"></div>
         <div class="gadget-info">
@@ -54,6 +54,13 @@
       <h1 class="title"><span class="t1">NEON</span><span class="t2">HEAT</span></h1>
       <p class="tagline">Endless midnight getaway</p>
       <button id="districtBtn" class="chip" aria-label="Change district">DISTRICT: <b id="districtName">MIDTOWN</b> ▸</button>
+      <div id="garage" class="garage">
+        <div id="cars" class="cars" role="group" aria-label="Choose your car"></div>
+        <div id="carStats" class="car-stats"></div>
+        <p id="carPerk" class="car-perk"></p>
+        <div class="car-goal"><i id="carBar"></i></div>
+        <p id="carGoal" class="car-goal-text"></p>
+      </div>
       <button id="playBtn" class="btn">PLAY</button>
       <p id="controlHint" class="hint">A/D or ←/→ to steer · SPACE to fire your power-up</p>
       <p class="best"><b id="bestLabel">HIGH SCORE</b> <span id="bestStart">0</span></p>
@@ -71,9 +78,12 @@
         <div class="stat"><span id="finalBestLabel">HIGH SCORE</span><b id="finalBest">0</b></div>
       </div>
       <div id="newBest" class="new-best hidden">NEW HIGH SCORE!</div>
+      <div id="unlock" class="new-best hidden"></div>
+      <p id="careerLine" class="career-line"></p>
       <button id="restartBtn" class="btn">RESTART</button>
       <div class="over-actions">
         <button id="overDistrictBtn" class="chip" aria-label="Change district for the next run">DISTRICT: <b id="overDistrict">MIDTOWN</b> ▸</button>
+        <button id="overCarBtn" class="chip hidden" aria-label="Change car for the next run">CAR: <b id="overCar">INTERCEPTOR</b> ▸</button>
         <button id="menuBtn" class="chip">MAIN MENU</button>
       </div>
       <p class="hint small" id="restartHint">ENTER or R to restart · ESC for main menu</p>
