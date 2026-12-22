@@ -239,6 +239,8 @@ const NEAR_MISS_GAP = 9;     // max space between bodies that counts as a near m
 const NEAR_MISS_SPEED = 150; // min closing speed (overtaking slow traffic doesn't count)
 const NEAR_MISS_POINTS = { cab: 25, cop: 40 };
 const ROADBLOCK_SWAY = 10;   // how far a roadblock slides toward its gap and back
+const BLOCK_BOUNCE = 150;    // speed the player is thrown back at after hitting a roadblock nose-first
+const BLOCK_BOUNCE_T = 0.35; // seconds of rolling back (engine off, full steering)
 const ROADBLOCK_PERIOD = 3;  // seconds per sway cycle
 const COMBO_WINDOW = 3.5;    // seconds to land the next scoring move and keep the combo alive
 const COMBO_STEP = 0.5;      // each move in a chain adds ×0.5 ...
@@ -1184,11 +1186,17 @@ function slideAlongWalls(p, dt) {
     const speed = Math.hypot(p.vx, p.vy);
     const tx = -hit.ny, ty = hit.nx;
     const vt = p.vx * tx + p.vy * ty;
-    const sign = Math.sign(vt) || Math.sign(Math.cos(p.a) * tx + Math.sin(p.a) * ty) || 1;
-    const along = sign * Math.max(Math.abs(vt), speed * 0.65);
+    // Which way to glance off: keep going the same way while on the same wall; on a fairly
+    // square hit follow the player's steering; otherwise carry on in the direction of travel.
+    const w = p.wall, input = steerInput();
+    let sign;
+    if (w && w.t > 0 && w.nx * hit.nx + w.ny * hit.ny > 0.9) sign = w.sign;
+    else if (input && Math.abs(vt) < speed * 0.64) sign = -input;
+    else sign = Math.sign(vt) || Math.sign(Math.cos(p.a) * tx + Math.sin(p.a) * ty) || 1;
+    const along = sign * Math.max(vt * sign, speed * 0.65, 100);
     p.vx = tx * along; p.vy = ty * along;
-    const wallAngle = Math.atan2(ty * sign, tx * sign);
-    p.a += angDiff(p.a, wallAngle) * Math.min(1, dt * 12);
+    // updatePlayer swings the nose round to this angle over the next moments.
+    p.wall = { t: 0.1, sign, nx: hit.nx, ny: hit.ny, angle: Math.atan2(ty * sign, tx * sign) };
     if (-vn > 60 && p.scrapeCD <= 0) {
       sparks(p.x - hit.nx * p.r, p.y - hit.ny * p.r, 6, '#ffd27a', 160);
       Sound.scrape();
@@ -1213,6 +1221,12 @@ function updatePlayer(dt) {
   }
   const input = steerInput();
   p.steer += (input - p.steer) * Math.min(1, dt * 14);
+  p.bumpT = Math.max(0, (p.bumpT || 0) - dt);
+  p.blockGrace = Math.max(0, (p.blockGrace || 0) - dt);
+  if (p.wall) p.wall.t -= dt;
+  // Nose still pointing into a wall we just touched: the wall turns the car, not the steering
+  // (otherwise the two can cancel out and pin the car facing the building).
+  const onWall = p.wall && p.wall.t > 0 && -(Math.cos(p.a) * p.wall.nx + Math.sin(p.a) * p.wall.ny) > (input ? 0.3 : 0.03);
 
   const fx = Math.cos(p.a), fy = Math.sin(p.a);
   const rx = -fy, ry = fx;
@@ -1225,20 +1239,23 @@ function updatePlayer(dt) {
   // Corner assist: holding a turn eases off to CORNER_SPEED so the car fits the cross streets.
   const cornering = !nitro && Math.abs(input) > 0.5;
   const cap = cornering ? Math.min(max, CORNER_SPEED) : max;
-  if (vf < cap) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
+  if (p.bumpT > 0) vf *= Math.exp(-5 * dt); // rolling back off a roadblock: engine off
+  else if (vf < cap) vf += (nitro ? ACCEL * 2.4 : ACCEL) * dt;
   else vf += (cap - vf) * Math.min(1, dt * (cornering ? 9 : 2.5));
 
   if (Math.abs(input) > 0.5 && speed > 160) p.steerHold = Math.min(1, p.steerHold + dt * 1.2);
   else p.steerHold = Math.max(0, p.steerHold - dt * 3);
 
   // High grip keeps corners tight; holding a turn loosens it slightly for a controlled drift.
-  const grip = lerp(26, 13, p.steerHold);
+  const grip = p.bumpT > 0 || onWall ? 3 : lerp(26, 13, p.steerHold);
   vl *= Math.exp(-grip * dt);
   const slipF = clamp(Math.abs(vl) / 150, 0, 1);
   vf -= vf * 0.18 * slipF * dt;
 
-  const turnF = clamp(Math.abs(vf) / 90, 0, 1);
-  p.a += p.steer * TURN * turnF * dt;
+  // Steering never dies completely at low speed, so a stopped car can always turn itself out.
+  const turnF = p.bumpT > 0 ? 1 : clamp(Math.abs(vf) / 90, input ? 0.6 : 0, 1);
+  if (onWall) p.a += clamp(angDiff(p.a, p.wall.angle), -8 * dt, 8 * dt);
+  else p.a += p.steer * TURN * turnF * dt;
 
   // Straighten assist: with no steering input, ease onto the nearest road axis and away from curbs.
   if (input === 0 && Math.abs(p.steer) < 0.25) {
@@ -1527,8 +1544,18 @@ function update(dt) {
       if (!res) continue;
       if (c.static) {
         const toward = pfx * res.nx + pfy * res.ny;
-        if (res.rv > 215 && toward > 0.85) gameOver('HEAD-ON INTO A ROADBLOCK');
-        else if (res.rv > 40) damage('BOXED IN BY THE ROADBLOCK');
+        if (res.rv > 215 && toward > 0.85 && p.blockGrace <= 0) gameOver('HEAD-ON INTO A ROADBLOCK');
+        else {
+          if (res.rv > 40 && p.blockGrace <= 0) damage('BOXED IN BY THE ROADBLOCK');
+          p.blockGrace = 1.5; // one hit per run-in, however many times the car bumps it
+          if (p.alive && toward > 0.5) {
+            // Nose-first: bounce back with room to steer away.
+            const tv = (-p.vx * res.ny + p.vy * res.nx) * 0.5;
+            p.vx = -res.nx * BLOCK_BOUNCE - res.ny * tv;
+            p.vy = -res.ny * BLOCK_BOUNCE + res.nx * tv;
+            p.bumpT = BLOCK_BOUNCE_T;
+          }
+        }
       } else if (c.hitCD <= 0 && res.rv > 30) {
         damage('RAMMED OFF THE ROAD');
         c.hitCD = 1.6; // ram, then peel off (see updateCop) instead of pinning the player
