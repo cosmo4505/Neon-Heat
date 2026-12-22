@@ -82,6 +82,24 @@ const DISTRICTS = [
     },
     traffic: { maxCabs: 12 },
   },
+  {
+    id: 'vice',
+    name: 'VICE',
+    vice: true, // city grid closed off by a bay and a beach: see ViceMap
+    grid: { blockW: 340, blockH: 210, avenueW: 124, streetW: 104, parkPeriod: 9, parkSize: 1, padChance: 0.14 },
+    palette: {
+      bg: '#0a0412',
+      road: '#120a1a', blvd: '#170b20',
+      lane: 'rgba(255,170,90,0.5)', laneSoft: 'rgba(255,90,200,0.2)', crosswalk: 'rgba(255,215,235,0.08)',
+      sidewalk: '#1d0f28', curb: '#ff3fb4',
+      building: '#0e0716', wall: '#1a0d24',
+      neon: ['#ff2fa8', '#22e6ff', '#ff8a3d', '#ff5f7a', '#b06bff'],
+      sand: '#4a3512', sandLine: '#dca047', wetSand: '#2b2013', track: '#d9a65a', boardwalk: '#24121c',
+      water: '#032733', wave: '#35ecff',
+      palm: '#2ff5a8', trunk: '#8a5a3a', pad: '#ffd24a',
+    },
+    traffic: { cabBody: '#1c0a1e', cabGlow: '#ff8a3d', maxCabs: 14 },
+  },
 ];
 
 // =====================================================================
@@ -452,7 +470,105 @@ class HarborMap {
     return out;
   }
 }
-const makeMap = (d) => (d.harbor ? new HarborMap(d) : new CityMap(d));
+// =====================================================================
+// Vice map: a barrier island. Endless north-south, but closed east-west: a bay wall on the
+// west, a street grid over the western two-thirds, then Ocean Drive, open sand and the ocean.
+// Reuses the CityMap grid for the city part.
+// =====================================================================
+const VICE_COLS = 5;          // city blocks across
+const VICE_BLVD = 2;          // which avenue is the wide palm boulevard ...
+const VICE_BLVD_EXTRA = 45;   // ... and how much wider it is on each side
+const VICE_BEACH_W = 1200;
+const SAND_CELL = 220;        // beach furniture is laid out one piece per cell
+const SAND_SPEED = 0.85;      // top speed on sand, for the player and the police alike
+const SAND_GRIP = 0.42;       // how much sideways grip is left on sand
+
+class ViceMap extends CityMap {
+  constructor(d) {
+    super(d);
+    this.vice = true;
+    this.beachX = VICE_COLS * this.PX + this.aw;
+    this.cells = new Map();
+    this.start = { x: VICE_BLVD * this.PX + this.aw / 2 + 30, y: 700, a: -Math.PI / 2 };
+  }
+  isPark(i) { return i < 0 || i >= VICE_COLS; } // no blocks, pads or roadblocks outside the city
+  blockRect(i, j) {
+    const b = super.blockRect(i, j);
+    if (i === VICE_BLVD - 1) b.w -= VICE_BLVD_EXTRA;
+    if (i === VICE_BLVD) { b.x += VICE_BLVD_EXTRA; b.w -= VICE_BLVD_EXTRA; }
+    return b;
+  }
+  roadWidth(i) { return i === VICE_BLVD ? this.aw + VICE_BLVD_EXTRA * 2 : this.aw; }
+  roadInfo(x, y) {
+    const r = super.roadInfo(x, y);
+    r.park = x < 0 || x >= this.beachX;
+    const bx = VICE_BLVD * this.PX;
+    if (x > bx - VICE_BLVD_EXTRA && x < bx + this.aw + VICE_BLVD_EXTRA) { // the extra lanes count as boulevard
+      r.i = VICE_BLVD; r.inV = true; r.vx = bx + this.aw / 2; r.lx = clamp(x - bx, 20, this.aw - 20);
+    }
+    return r;
+  }
+  shore(y) { return this.beachX + VICE_BEACH_W + 55 * Math.sin(y / 520) + 25 * Math.sin(y / 230 + 1); }
+  shoreSlope(y) { return 55 / 520 * Math.cos(y / 520) + 25 / 230 * Math.cos(y / 230 + 1); }
+  onSand(x) { return x > this.beachX; }
+
+  // Beach furniture in one cell: solid cabanas and lifeguard towers, knock-over umbrellas.
+  furniture(a, b) {
+    const key = a + ',' + b;
+    let out = this.cells.get(key);
+    if (out) return out;
+    if (this.cells.size > 2000) this.cells.clear();
+    out = [];
+    const cols = Math.floor((VICE_BEACH_W - 160) / SAND_CELL);
+    if (a >= 0 && a < cols) {
+      const neon = this.d.palette.neon, k = hash2(a, b, 61);
+      const x = this.beachX + 90 + (a + 0.5) * SAND_CELL + (hash2(a, b, 62) - 0.5) * 70;
+      const y = (b + 0.5) * SAND_CELL + (hash2(a, b, 63) - 0.5) * 70;
+      const color = neon[Math.floor(hash2(a, b, 64) * neon.length)];
+      if (k < 0.32) {
+        const flat = hash2(a, b, 65) < 0.5, w = flat ? 96 : 42, h = flat ? 42 : 96;
+        out.push({ kind: 'cabana', x: x - w / 2, y: y - h / 2, w, h, color, height: 0.05 });
+      } else if (k < 0.48) out.push({ kind: 'tower', x: x - 20, y: y - 20, w: 40, h: 40, color, height: 0.09 });
+      else if (k < 0.86) {
+        const n = 1 + Math.floor(hash2(a, b, 66) * 3);
+        for (let q = 0; q < n; q++) {
+          const an = hash2(a, b, 67) * TAU + q * TAU / 3, d = n > 1 ? 38 : 0;
+          out.push({ kind: 'umbrella', id: key + ':' + q, x: x + Math.cos(an) * d, y: y + Math.sin(an) * d, r: 15, color: neon[Math.floor(hash2(a, b, 70 + q) * neon.length)] });
+        }
+      }
+    }
+    this.cells.set(key, out);
+    return out;
+  }
+  eachFurniture(x0, y0, x1, y1, fn) {
+    const bx = this.beachX + 90;
+    for (let a = Math.floor((x0 - bx) / SAND_CELL) - 1; a <= Math.floor((x1 - bx) / SAND_CELL) + 1; a++)
+      for (let b = Math.floor(y0 / SAND_CELL) - 1; b <= Math.floor(y1 / SAND_CELL) + 1; b++) for (const f of this.furniture(a, b)) fn(f);
+  }
+
+  collideCircle(x, y, r) {
+    let best = null;
+    const add = (nx, ny, depth) => { if (depth > 0 && (!best || depth > best.depth)) best = { nx, ny, depth }; };
+    const box = (b) => {
+      const dx = x - clamp(x, b.x, b.x + b.w), dy = y - clamp(y, b.y, b.y + b.h), d2 = dx * dx + dy * dy;
+      if (d2 >= r * r) return;
+      if (d2 > 1e-6) { const d = Math.sqrt(d2); add(dx / d, dy / d, r - d); return; }
+      const dl = x - b.x, dr = b.x + b.w - x, dt = y - b.y, db = b.y + b.h - y, m = Math.min(dl, dr, dt, db);
+      if (m === dl) add(-1, 0, m + r); else if (m === dr) add(1, 0, m + r); else add(0, m === dt ? -1 : 1, m + r);
+    };
+    if (x < this.beachX) {
+      const ci = this.cellI(x), cj = this.cellJ(y);
+      for (let i = ci - 1; i <= ci + 1; i++) for (let j = cj - 1; j <= cj + 1; j++) if (!this.isPark(i)) box(this.blockRect(i, j));
+    } else {
+      this.eachFurniture(x - r, y - r, x + r, y + r, (f) => { if (f.kind !== 'umbrella') box(f); });
+      const m = this.shoreSlope(y), len = Math.hypot(1, m);
+      add(-1 / len, m / len, r - (this.shore(y) - x) / len);
+    }
+    add(1, 0, r - x); // bay wall
+    return best;
+  }
+}
+const makeMap = (d) => (d.harbor ? new HarborMap(d) : d.vice ? new ViceMap(d) : new CityMap(d));
 
 // =====================================================================
 // Tuning
@@ -567,6 +683,17 @@ const Sound = {
     this.scr.connect(this.scrFilter); this.scrFilter.connect(this.scrGain); this.scrGain.connect(this.master);
     this.scr.start();
 
+    // Vice only: tyres sliding on sand (soft hiss) and the surf. Silent everywhere else.
+    const bed = (type, freq, q) => {
+      const n = c.createBufferSource(); n.buffer = buf; n.loop = true;
+      const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+      const g = c.createGain(); g.gain.value = 0;
+      n.connect(f); f.connect(g); g.connect(this.master); n.start();
+      return g;
+    };
+    this.sandGain = bed('bandpass', 850, 0.6);
+    this.surfGain = bed('lowpass', 750, 0.3);
+
     // Music bus: its own gain under the master, so the mute button covers it too.
     this.musicGain = c.createGain(); this.musicGain.gain.value = 0;
     this.musicFilter = c.createBiquadFilter(); this.musicFilter.type = 'lowpass'; this.musicFilter.frequency.value = 6000;
@@ -585,6 +712,7 @@ const Sound = {
   startMusic() {
     if (!this.ctx) return;
     const m = this.music;
+    this.echo.delayTime.value = 60 / this.bpm() / 4 * 3;
     m.stopping = false;
     if (!m.on) {
       m.on = true; m.step = 0; m.next = this.ctx.currentTime + 0.1;
@@ -602,10 +730,11 @@ const Sound = {
     clearTimeout(m.stopT);
     m.stopT = setTimeout(() => { if (m.stopping) { clearInterval(m.timer); m.on = false; } }, fade * 1000 + 200);
   },
+  bpm() { return this.music.map === 'vice' ? 116 : 104; }, // Vice runs a little quicker
   scheduleMusic() {
     const c = this.ctx, m = this.music;
     if (!c || !m.on) return;
-    const s16 = 60 / 104 / 4;
+    const s16 = 60 / this.bpm() / 4;
     if (m.next < c.currentTime - 0.2) m.next = c.currentTime + 0.05; // tab was asleep: skip ahead, don't burst
     while (m.next < c.currentTime + 0.25) { this.playStep(m.step, m.next); m.step = (m.step + 1) % 256; m.next += s16; }
   },
@@ -636,6 +765,14 @@ const Sound = {
   },
   // The part that tells the maps apart. Eight-bar phrases over the shared four-chord loop.
   lead(harbor, bar, s, t, chord, hz) {
+    if (this.music.map === 'vice') {
+      // Sunny, syncopated 80s lead with an echo, bouncing chord plucks and off-beat hats throughout.
+      const tune = [{ 0: 76, 3: 79, 6: 81, 10: 79, 12: 76 }, { 0: 77, 3: 76, 6: 72, 10: 69, 12: 72 }, { 0: 79, 3: 76, 6: 79, 10: 84, 12: 79 }, { 0: 79, 3: 74, 6: 71, 10: 74, 14: 76 },
+        { 0: 81, 3: 79, 6: 76, 8: 72, 12: 76 }, { 0: 81, 3: 77, 6: 72, 12: 77 }, { 0: 76, 3: 79, 6: 84, 10: 83, 12: 79 }, { 0: 83, 6: 79, 8: 74, 12: 71 }][bar];
+      if (tune[s]) { this.voice('sawtooth', hz(tune[s]), t, 0.34, 0.1, 3400, 0.008, this.echo); this.voice('square', hz(tune[s] + 12), t, 0.16, 0.018, 5000); }
+      if (s % 4 === 2) { for (const n of chord) this.voice('triangle', hz(n + 12), t, 0.12, 0.045, 4200); this.hat(t, 0.04); }
+      return;
+    }
     if (harbor) {
       // Slow, lonely melody with an echo, plus a faint clink of metal on the off-beats.
       const tune = [[[0, 76, 8], [8, 72, 7]], [[0, 69, 11], [12, 72, 4]], [[0, 67, 6], [8, 76, 8]], [[0, 74, 14]],
@@ -695,7 +832,9 @@ const Sound = {
     this.sirOsc.frequency.setTargetAtTime(wail, t, 0.02);
     this.sirOsc2.frequency.setTargetAtTime(wail * 1.012, t, 0.02);
     this.sirGain.gain.setTargetAtTime(o.siren * 0.035, t, 0.15);
-    this.scrGain.gain.setTargetAtTime(o.drift * 0.1, t, 0.04);
+    this.scrGain.gain.setTargetAtTime(o.sand ? 0 : o.drift * 0.1, t, 0.04);
+    this.sandGain.gain.setTargetAtTime(o.sand ? o.drift * 0.04 + o.speed * 0.00008 : 0, t, 0.08);
+    this.surfGain.gain.setTargetAtTime((o.surf || 0) * (0.075 + 0.045 * Math.sin(o.time * 0.7)), t, 0.4);
     this.scrFilter.frequency.setTargetAtTime(1700 + o.drift * 900, t, 0.05);
   },
   burst(dur, type, f0, f1, vol) {
@@ -749,6 +888,7 @@ const Sound = {
     if (truck) for (const f of [233, 277, 349]) this.tone('sawtooth', f, f * 0.98, 0.5, 0.05, 0.05);
     else for (const at of [0.05, 0.19]) for (const f of [494, 622]) this.tone('square', f, f, 0.1, 0.055, at);
   },
+  umbrella() { this.burst(0.16, 'bandpass', 1300, 420, 0.5); },
   steam() { this.burst(1.5, 'highpass', 5200, 2600, 0.13); },
   foghorn() {
     const c = this.ctx; if (!c) return;
@@ -890,6 +1030,7 @@ function resetRun() {
   player = makePlayer();
   cops = []; cabs = []; orbs = []; puddles = []; emps = []; skids = []; particles = []; popups = [];
   pads = new Map();
+  viceBroken.clear();
   harborNav.fogT = 12; harborNav.t = 0; harborNav.chase = harborNav.ahead = null;
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
@@ -1297,6 +1438,7 @@ function placeStreetOrb(i, j, type) {
 
 function spawnStreetOrb(type) {
   if (map.harbor) return harborStreetOrb(type);
+  if (map.vice) return viceStreetOrb(type);
   const p = player;
   const heading = Math.atan2(p.vy, p.vx);
   // Prefer an intersection 2-3 blocks ahead on the road the player is driving.
@@ -1367,6 +1509,7 @@ function onScreen(x, y, m) {
 // =====================================================================
 function spawnCop(type) {
   if (map.harbor) return harborSpawnCop(type);
+  if (map.vice) return viceSpawnCop(type);
   const heading = Math.atan2(player.vy, player.vx);
   for (let t = 0; t < 20; t++) {
     // Some cops arrive ahead of or beside the player instead of behind (most of them from heat 3).
@@ -1410,7 +1553,7 @@ function spawnRoadblock() {
       if (map.isPark(i, j) || map.isPark(i, j - 1)) return false;
     }
     if (onScreen(cx, cy, 40)) continue;
-    const roadW = vertical ? map.aw : map.sw;
+    const roadW = vertical ? (map.roadWidth ? map.roadWidth(i) : map.aw) : map.sw;
     const half = roadW / 2;
     const side = Math.random() < 0.5 ? -1 : 1;
     const n = Math.max(2, Math.round((roadW * 0.6) / 29));
@@ -1431,6 +1574,7 @@ function spawnRoadblock() {
 
 function spawnCab(fx, fy, anywhere) {
   if (map.harbor) return harborSpawnTruck(fx, fy, anywhere);
+  if (map.vice) return viceSpawnCar(fx, fy, anywhere);
   for (let t = 0; t < 12; t++) {
     const ang = rand(0, TAU), d = anywhere ? rand(150, 1000) : rand(650, 1100);
     const px = fx + Math.cos(ang) * d, py = fy + Math.sin(ang) * d;
@@ -1608,6 +1752,134 @@ function resolveTraffic(a, c) {
 }
 
 // =====================================================================
+// Vice gameplay: beach furniture, traffic, spawning and police on the sand
+// =====================================================================
+const viceBroken = new Map(); // umbrella id -> { t, vx, vy } once knocked over this run
+const onSand = (o) => !!map.vice && map.onSand(o.x);
+
+function viceTick(dt) {
+  const knock = (o) => {
+    if (!onSand(o)) return;
+    map.eachFurniture(o.x, o.y, o.x, o.y, (f) => {
+      if (f.kind !== 'umbrella' || viceBroken.has(f.id) || Math.hypot(f.x - o.x, f.y - o.y) > f.r + o.r) return;
+      viceBroken.set(f.id, { t: 0, vx: o.vx * 0.7 + rand(-60, 60), vy: o.vy * 0.7 + rand(-60, 60) });
+      o.vx *= 0.93; o.vy *= 0.93; // light obstacle: costs a little speed, never armor
+      sparks(f.x, f.y, 6, f.color, 120);
+      if (onScreen(f.x, f.y, 60)) Sound.umbrella();
+    });
+  };
+  if (player.alive) knock(player);
+  for (const c of cops) {
+    if (c.static || c.wrecked) continue;
+    knock(c);
+    if (!onSand(c)) { c.track = null; continue; }
+    c.trackT = (c.trackT || 0) - dt;
+    if (c.trackT <= 0) {
+      if (c.track && onScreen(c.x, c.y, 120)) skids.push({ x1: c.track.x, y1: c.track.y, x2: c.x, y2: c.y, life: SKID_LIFE * 0.7, sand: true });
+      c.track = { x: c.x, y: c.y }; c.trackT = 0.06;
+    }
+  }
+  for (const b of viceBroken.values()) b.t += dt;
+}
+
+// A free spot d0..d1 from the player: a street corner in the city, open sand on the beach.
+function viceSpot(d0, d1, spread, hidden) {
+  const p = player, heading = Math.atan2(p.vy, p.vx);
+  for (let t = 0; t < 30; t++) {
+    const ang = t < 20 && spread ? heading + rand(-spread, spread) : rand(0, TAU), d = rand(d0, d1);
+    let x = p.x + Math.cos(ang) * d, y = p.y + Math.sin(ang) * d;
+    if (x < 0) continue;
+    if (x < map.beachX) {
+      const i = clamp(Math.round((x - map.aw / 2) / map.PX), 0, VICE_COLS), j = Math.round((y - map.sw / 2) / map.PY);
+      ({ x, y } = map.padPos(i, j));
+    } else if (x > map.shore(y) - 70 || map.collideCircle(x, y, 34)) continue;
+    if (Math.hypot(x - p.x, y - p.y) < d0 * 0.75 || (hidden && onScreen(x, y, 60)) || carNear(x, y, 60)) continue;
+    return { x, y };
+  }
+  return null;
+}
+function viceSpawnCop(type) {
+  const s = viceSpot(620, 1000, Math.random() < (G.heat >= 3 ? 0.65 : 0.4) ? 1.2 : 0, true);
+  if (!s) return false;
+  const a = Math.atan2(player.y - s.y, player.x - s.x), c = makeCop(s.x, s.y, a, type);
+  c.role = ROLE_CYCLE[G.copCount++ % ROLE_CYCLE.length];
+  c.vx = Math.cos(a) * 120; c.vy = Math.sin(a) * 120;
+  cops.push(c);
+  return true;
+}
+function viceStreetOrb(type) {
+  const s = viceSpot(320, 760, 0.9, false);
+  if (!s || orbs.some((o) => Math.hypot(o.x - s.x, o.y - s.y) < 60)) return false;
+  if (s.x < map.beachX && map.isPad(map.cellI(s.x), map.cellJ(s.y))) return false;
+  type = type || randomOrbType();
+  orbs.push({ x: s.x, y: s.y, type, life: 30, t: 0, street: true, repair: type === 'repair' });
+  sparks(s.x, s.y, 10, '#ffffff', 120);
+  return true;
+}
+// Coupes and convertibles keep to the city streets, turning at the bayfront and Ocean Drive.
+function viceSpawnCar(fx, fy, anywhere) {
+  for (let t = 0; t < 12; t++) {
+    const ang = rand(0, TAU), d = anywhere ? rand(150, 1000) : rand(650, 1100);
+    const i = map.cellI(fx + Math.cos(ang) * d), j = map.cellJ(fy + Math.sin(ang) * d);
+    if (i < 0 || i > VICE_COLS) continue;
+    let x, y, a;
+    if (i === VICE_COLS || Math.random() < 0.5) {
+      const north = i === 0 || (i !== VICE_COLS && Math.random() < 0.5); // the two edge roads run one way
+      x = i * map.PX + map.aw / 2 + (north ? 1 : -1) * map.aw / 4;
+      y = j * map.PY + map.sw + rand(0.1, 0.9) * map.bh;
+      a = north ? -Math.PI / 2 : Math.PI / 2;
+    } else {
+      const east = Math.random() < 0.5;
+      y = j * map.PY + map.sw / 2 + (east ? 1 : -1) * map.sw / 4;
+      x = i * map.PX + map.aw + rand(0.1, 0.9) * map.bw;
+      a = east ? 0 : Math.PI;
+    }
+    if (!anywhere && onScreen(x, y, 50)) continue;
+    if (player && player.alive && Math.hypot(x - player.x, y - player.y) < 160) continue;
+    const c = makeCab(x, y, a), neon = PAL.neon;
+    c.coupe = true; c.open = Math.random() < 0.5; c.color = neon[Math.floor(Math.random() * neon.length)];
+    cabs.push(c);
+    return true;
+  }
+  return false;
+}
+function viceSteerCar(c, dt) {
+  const R = 30;
+  if (c.turn == null) {
+    if (Math.abs(Math.sin(c.a)) > 0.5) return;
+    const east = Math.cos(c.a) > 0;
+    if (east && c.x >= VICE_COLS * map.PX + map.aw / 4 - R) c.turn = Math.PI / 2;
+    else if (!east && c.x <= map.aw * 0.75 + R) c.turn = Math.PI * 1.5;
+    if (c.turn == null) return;
+    c.a = east ? 0 : Math.PI;
+  }
+  c.a = Math.min(c.turn, c.a + c.speed / R * dt);
+  if (c.a >= c.turn) { c.a = c.turn > 3 ? -Math.PI / 2 : c.turn; c.turn = null; }
+}
+
+// Police on Ocean Drive or the sand. Returns null when the normal street navigation applies.
+function viceCopAngle(c) {
+  if (c.x < map.beachX - map.aw) return null;
+  const t = viceClamp(copTarget(c));
+  c.tDist = Math.hypot(t.x - c.x, t.y - c.y);
+  let tx = t.x, ty = t.y;
+  if (t.x < map.beachX - map.aw) { // back into the city: aim for a street, not the side of a hotel
+    if (c.x <= map.beachX) return null;
+    tx = map.beachX - map.aw / 2;
+    ty = Math.round((c.y + clamp(t.y - c.y, -300, 300) * 0.5 - map.sw / 2) / map.PY) * map.PY + map.sw / 2;
+  }
+  const want = Math.atan2(ty - c.y, tx - c.x), reach = Math.min(110, c.tDist);
+  for (const off of [0, 0.45, -0.45, 0.9, -0.9]) { // swing around cabanas and towers
+    const a = want + off * c.side;
+    let clear = true;
+    for (let d = 30; clear && d <= reach; d += 25) if (map.collideCircle(c.x + Math.cos(a) * d, c.y + Math.sin(a) * d, c.r)) clear = false;
+    if (clear) return a;
+  }
+  return want;
+}
+function viceClamp(t) { t.x = clamp(t.x, map.aw / 2, map.shore(t.y) - 45); return t; }
+
+// =====================================================================
 // Physics helpers
 // =====================================================================
 function resolvePair(a, b) {
@@ -1707,7 +1979,8 @@ function updatePlayer(dt) {
   let vl = p.vx * rx + p.vy * ry;
   const speed = Math.hypot(p.vx, p.vy);
   const nitro = G.nitroT > 0;
-  const max = nitro ? NITRO_MAX : BASE_MAX;
+  const sand = onSand(p);
+  const max = (nitro ? NITRO_MAX : BASE_MAX) * (sand ? SAND_SPEED : 1);
 
   // Corner assist: holding a turn eases off to CORNER_SPEED so the car fits the cross streets.
   const cornering = !nitro && Math.abs(input) > 0.5;
@@ -1720,7 +1993,7 @@ function updatePlayer(dt) {
   else p.steerHold = Math.max(0, p.steerHold - dt * 3);
 
   // High grip keeps corners tight; holding a turn loosens it slightly for a controlled drift.
-  const grip = p.bumpT > 0 || onWall ? 3 : lerp(26, 13, p.steerHold);
+  const grip = p.bumpT > 0 || onWall ? 3 : lerp(26, 13, p.steerHold) * (sand ? SAND_GRIP : 1);
   vl *= Math.exp(-grip * dt);
   const slipF = clamp(Math.abs(vl) / 150, 0, 1);
   vf -= vf * 0.18 * slipF * dt;
@@ -1763,17 +2036,19 @@ function updatePlayer(dt) {
   slideAlongWalls(p, dt);
 
   // Skid marks + smoke
-  if (p.slip > 0.24 && speed > 130) {
+  if ((sand && speed > 60) || (p.slip > 0.24 && speed > 130)) { // tyres always leave tracks in sand
     const bx = p.x - fx * p.len * 0.32, by = p.y - fy * p.len * 0.32;
     const w = p.wid * 0.42;
     const L = [bx - rx * w, by - ry * w], R = [bx + rx * w, by + ry * w];
     if (p.wheels) {
-      skids.push({ x1: p.wheels[0][0], y1: p.wheels[0][1], x2: L[0], y2: L[1], life: SKID_LIFE });
-      skids.push({ x1: p.wheels[1][0], y1: p.wheels[1][1], x2: R[0], y2: R[1], life: SKID_LIFE });
+      skids.push({ x1: p.wheels[0][0], y1: p.wheels[0][1], x2: L[0], y2: L[1], life: SKID_LIFE, sand });
+      skids.push({ x1: p.wheels[1][0], y1: p.wheels[1][1], x2: R[0], y2: R[1], life: SKID_LIFE, sand });
       if (skids.length > 1400) skids.splice(0, skids.length - 1400);
     }
     p.wheels = [L, R];
-    if (Math.random() < 0.35) addParticle({ x: bx, y: by, vx: rand(-20, 20), vy: rand(-20, 20), life: 0.8, max: 0.8, size: rand(4, 8), color: 'rgba(170,175,210,0.12)', glow: false, drag: 1, grow: 18 });
+    if (sand) {
+      if (p.slip > 0.2 && Math.random() < 0.5) addParticle({ x: bx, y: by, vx: rand(-35, 35), vy: rand(-35, 35), life: 0.7, max: 0.7, size: rand(3, 6), color: 'rgba(217,166,90,0.28)', glow: false, drag: 1.5, grow: 14 });
+    } else if (Math.random() < 0.35) addParticle({ x: bx, y: by, vx: rand(-20, 20), vy: rand(-20, 20), life: 0.8, max: 0.8, size: rand(4, 8), color: 'rgba(170,175,210,0.12)', glow: false, drag: 1, grow: 18 });
   } else p.wheels = null;
 
   // Nitro flames
@@ -1823,7 +2098,9 @@ function separate(c, desired) {
 
 function copDesiredAngle(c) {
   if (map.harbor) return harborCopAngle(c);
-  const t = copTarget(c);
+  const beach = map.vice ? viceCopAngle(c) : null;
+  if (beach !== null) return beach;
+  const t = map.vice ? viceClamp(copTarget(c)) : copTarget(c);
   const tx = t.x, ty = t.y;
   const dx = tx - c.x, dy = ty - c.y;
   const dist = Math.hypot(dx, dy);
@@ -1915,12 +2192,12 @@ function updateCop(c, dt) {
       // Interceptors/flankers that reach their spot ease off and wait.
       const arrive = c.role !== 'chase' && c.tDist < 70 ? 0.3 : 1;
       const peel = c.hitCD > 0.8 ? 0.5 : 1;
-      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * catchUp * arrive * peel * (map.harbor ? harborCopPace(c) : 1) * (G.state === 'over' ? 0.5 : 1);
+      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * catchUp * arrive * peel * (map.harbor ? harborCopPace(c) : 1) * (onSand(c) ? SAND_SPEED : 1) * (G.state === 'over' ? 0.5 : 1);
       if (vf < target) vf += (c.type === 'swat' ? 330 : 420) * dt;
       else vf -= 900 * dt;
       vf = Math.max(vf, -60);
     }
-    vl *= Math.exp(-8 * dt);
+    vl *= Math.exp(-(onSand(c) ? 8 * SAND_GRIP : 8) * dt);
   }
   c.vx = fx * vf + rx * vl; c.vy = fy * vf + ry * vl;
   c.x += c.vx * dt; c.y += c.vy * dt;
@@ -1941,7 +2218,7 @@ function updateCop(c, dt) {
   }
 
   if (c.spin > 0 && sp > 80 && Math.random() < 0.6) {
-    skids.push({ x1: c.x, y1: c.y, x2: c.x - c.vx * dt, y2: c.y - c.vy * dt, life: SKID_LIFE * 0.7 });
+    skids.push({ x1: c.x, y1: c.y, x2: c.x - c.vx * dt, y2: c.y - c.vy * dt, life: SKID_LIFE * 0.7, sand: onSand(c) });
   }
 }
 
@@ -1951,6 +2228,7 @@ function updateCab(c, dt) {
     c.vx *= Math.exp(-1.6 * dt); c.vy *= Math.exp(-1.6 * dt);
     c.a += c.spinV * dt; c.spinV *= Math.exp(-2 * dt);
   } else {
+    if (map.vice) viceSteerCar(c, dt);
     c.vx = Math.cos(c.a) * c.speed; c.vy = Math.sin(c.a) * c.speed;
   }
   c.x += c.vx * dt; c.y += c.vy * dt;
@@ -1972,6 +2250,7 @@ function update(dt) {
     const t = performance.now() / 1000;
     cam.x += Math.cos(t * 0.05) * 50 * dt + 30 * dt;
     cam.y += Math.sin(t * 0.07) * 40 * dt - 18 * dt;
+    if (map.vice) cam.x = clamp(cam.x, 200, map.beachX + 150);
     for (const c of cabs) updateCab(c, dt);
     cabs = cabs.filter((c) => Math.hypot(c.x - cam.x, c.y - cam.y) < 1500 && c.knockT < 6);
     if (cabs.length < D.traffic.maxCabs) spawnCab(cam.x, cam.y, cabs.length < 5);
@@ -2004,6 +2283,7 @@ function update(dt) {
   for (const c of cops) updateCop(c, dt);
   for (const c of cabs) updateCab(c, dt);
   if (map.harbor) harborTick(dt);
+  if (map.vice) viceTick(dt);
 
   const p = player;
   const pfx = Math.cos(p.a), pfy = Math.sin(p.a);
@@ -2249,6 +2529,7 @@ function update(dt) {
   Sound.update({
     speed: p.alive ? speed : 0, nitro, active: p.alive, heat: G.heat, time: G.time,
     siren: clamp(1 - (nearest - 120) / 900, 0, 1) * (p.alive ? 1 : 0.4),
+    sand: onSand(p), surf: map.vice ? clamp(1.15 - (map.shore(p.y) - p.x) / 2400, 0.1, 1) : 0,
     drift: p.alive ? clamp((p.slip - 0.2) * 2.4, 0, 1) * clamp(speed / 220, 0, 1) : 0,
   });
 
@@ -2634,6 +2915,194 @@ function truckStyle(c) {
   };
 }
 
+// ---- Vice rendering ----------------------------------------------------
+function drawPalm(x, y, time, s = 1) {
+  const sway = Math.sin(time * 1.1 + x * 0.05 + y * 0.03) * 0.07;
+  const cx = x + (x - cam.x) * 0.045, cy = y + (y - cam.y) * 0.045;
+  ctx.strokeStyle = PAL.trunk; ctx.lineWidth = 3; ctx.globalAlpha = 0.9;
+  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(cx, cy); ctx.stroke();
+  ctx.strokeStyle = PAL.palm;
+  ctx.beginPath();
+  for (let k = 0; k < 8; k++) { // each frond is a slim leaf with a spine
+    const a = k * TAU / 8 + sway + x + (k % 2 ? 0.16 : -0.08), L = (k % 2 ? 23 : 18) * s, c = Math.cos(a), n = Math.sin(a), w = 4.5 * s;
+    ctx.moveTo(cx, cy); ctx.quadraticCurveTo(cx + c * L * 0.5 - n * w, cy + n * L * 0.5 + c * w, cx + c * L, cy + n * L);
+    ctx.quadraticCurveTo(cx + c * L * 0.5 + n * w, cy + n * L * 0.5 - c * w, cx, cy);
+  }
+  ctx.fillStyle = PAL.palm; ctx.globalAlpha = 0.22; ctx.fill();
+  ctx.globalAlpha = 0.12; ctx.lineWidth = 6; ctx.stroke();
+  ctx.globalAlpha = 0.9; ctx.lineWidth = 1.2; ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+function drawVice(v, time) {
+  const { PX, PY, aw, sw, beachX } = map, H0 = v.b - v.t;
+  const j0 = Math.floor(v.t / PY) - 1, j1 = Math.floor(v.b / PY) + 1;
+  const i0 = Math.max(0, Math.floor(v.l / PX) - 1), i1 = Math.min(VICE_COLS, Math.floor(v.r / PX) + 1);
+  const bw = VICE_BLVD_EXTRA, bx = VICE_BLVD * PX;
+
+  // ---- Bay to the west
+  if (v.l < 0) {
+    ctx.fillStyle = PAL.water; ctx.fillRect(v.l, v.t, -v.l, H0);
+    ctx.strokeStyle = PAL.wave; ctx.globalAlpha = 0.22; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let y = Math.floor(v.t / 38) * 38; y < v.b; y += 38) for (let x = -30; x > v.l - 90; x -= 90) {
+      const o = hash2(Math.round(x), Math.round(y), 5) * 40 + Math.sin(time * 0.6 + y) * 8;
+      ctx.moveTo(x - o - 26, y); ctx.quadraticCurveTo(x - o - 13, y - 5, x - o, y);
+    }
+    ctx.stroke();
+  }
+
+  // ---- City streets
+  if (v.l < beachX) {
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.road;
+    ctx.fillRect(Math.max(0, v.l), v.t, Math.min(beachX, v.r) - Math.max(0, v.l), H0);
+    ctx.fillStyle = PAL.blvd; ctx.fillRect(bx - bw, v.t, aw + bw * 2, H0);
+    ctx.lineCap = 'butt'; ctx.strokeStyle = PAL.lane; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const x = i * PX + aw / 2, ya = j * PY + sw, yb = (j + 1) * PY;
+      ctx.moveTo(x - 3, ya); ctx.lineTo(x - 3, yb); ctx.moveTo(x + 3, ya); ctx.lineTo(x + 3, yb);
+    }
+    ctx.stroke();
+    ctx.setLineDash([24, 20]); ctx.beginPath();
+    for (let j = j0; j <= j1; j++) for (let i = i0; i < i1; i++) { const y = j * PY + sw / 2; ctx.moveTo(i * PX + aw, y); ctx.lineTo((i + 1) * PX, y); }
+    ctx.stroke();
+    // Boulevard: glowing pink and cyan lane lines
+    ctx.setLineDash([30, 18]);
+    for (const [dx, col] of [[-2, PAL.neon[0]], [aw + 2, PAL.neon[1]]]) {
+      ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(bx + dx, v.t - mod(v.t, 48)); ctx.lineTo(bx + dx, v.b + 48);
+      ctx.globalAlpha = 0.15; ctx.lineWidth = 8; ctx.stroke(); ctx.globalAlpha = 0.75; ctx.lineWidth = 2; ctx.stroke();
+    }
+    ctx.globalAlpha = 1; ctx.strokeStyle = PAL.crosswalk; ctx.lineWidth = 12; ctx.setLineDash([6, 7]);
+    ctx.beginPath();
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const e = i === VICE_BLVD ? bw : 0, x0 = i * PX - e, y0 = j * PY, w = aw + e * 2;
+      ctx.moveTo(x0 + 6, y0 - 8); ctx.lineTo(x0 + w - 6, y0 - 8); ctx.moveTo(x0 + 6, y0 + sw + 8); ctx.lineTo(x0 + w - 6, y0 + sw + 8);
+      if (i > 0) { ctx.moveTo(x0 - 8, y0 + 6); ctx.lineTo(x0 - 8, y0 + sw - 6); }
+      if (i < VICE_COLS) { ctx.moveTo(x0 + w + 8, y0 + 6); ctx.lineTo(x0 + w + 8, y0 + sw - 6); }
+    }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // ---- Beach and ocean
+  if (v.r > beachX) {
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.sand; ctx.fillRect(Math.max(beachX, v.l), v.t, v.r - Math.max(beachX, v.l), H0);
+    // Wind ripples and shell glints
+    ctx.strokeStyle = PAL.sandLine; ctx.lineWidth = 1.5; ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    for (let a = Math.floor(Math.max(beachX, v.l) / 70); a * 70 < v.r; a++) for (let b = Math.floor(v.t / 44); b * 44 < v.b; b++) {
+      const h = hash2(a, b, 7); if (h < 0.4) continue;
+      const x = a * 70 + h * 40, y = b * 44 + hash2(a, b, 8) * 30; if (x < beachX + 60) continue;
+      ctx.moveTo(x - 17, y); ctx.quadraticCurveTo(x - 8, y - 5, x, y); ctx.quadraticCurveTo(x + 8, y + 5, x + 17, y);
+    }
+    ctx.stroke();
+    // Boardwalk between Ocean Drive and the sand
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.boardwalk; ctx.fillRect(beachX, v.t, 44, H0);
+    ctx.strokeStyle = PAL.neon[2]; ctx.globalAlpha = 0.18; ctx.lineWidth = 1; ctx.beginPath();
+    for (let y = Math.floor(v.t / 12) * 12; y < v.b; y += 12) { ctx.moveTo(beachX, y); ctx.lineTo(beachX + 44, y); }
+    ctx.stroke();
+    ctx.setLineDash([20, 14]);
+    for (const [x, col] of [[beachX, PAL.neon[0]], [beachX + 44, PAL.neon[2]]]) {
+      ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x, v.t - mod(v.t, 34)); ctx.lineTo(x, v.b + 34);
+      ctx.globalAlpha = 0.2; ctx.lineWidth = 7; ctx.stroke(); ctx.globalAlpha = 0.8; ctx.lineWidth = 1.6; ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    if (v.r > beachX + VICE_BEACH_W - 130) {
+      const y0 = Math.floor(v.t / 24) * 24 - 24, y1 = v.b + 24;
+      const line = (off, wob) => { ctx.beginPath(); for (let y = y0; y <= y1; y += 24) { const x = map.shore(y) + off + Math.sin(y * 0.021 + time * 1.2 + off) * wob; if (y === y0) ctx.moveTo(x, y); else ctx.lineTo(x, y); } };
+      const wash = 14 + 12 * Math.sin(time * 0.9); // wet sand left by the last wave
+      ctx.lineJoin = 'round';
+      line(-wash, 5); ctx.lineTo(v.r + 20, y1); ctx.lineTo(v.r + 20, y0); ctx.closePath();
+      ctx.fillStyle = PAL.wetSand; ctx.globalAlpha = 0.8; ctx.fill();
+      line(0, 0); ctx.lineTo(v.r + 20, y1); ctx.lineTo(v.r + 20, y0); ctx.closePath();
+      ctx.fillStyle = PAL.water; ctx.globalAlpha = 1; ctx.fill();
+      ctx.strokeStyle = PAL.wave; // swell rolling in
+      for (let k = 0; k < 9; k++) {
+        const d = 8 + mod(k * 46 - time * 24, 414);
+        line(d, 7); ctx.globalAlpha = 0.6 * (1 - d / 430) + 0.06; ctx.lineWidth = 1.2 + 2.2 * (1 - d / 414); ctx.stroke();
+      }
+      line(0, 0); // the shoreline itself: a bright solid edge
+      ctx.globalAlpha = 0.25; ctx.lineWidth = 13; ctx.stroke(); ctx.globalAlpha = 1; ctx.lineWidth = 3.5; ctx.stroke();
+      line(-wash, 5); ctx.strokeStyle = '#d9fbff'; ctx.globalAlpha = 0.35; ctx.lineWidth = 2; ctx.stroke();
+      ctx.globalAlpha = 1; ctx.lineJoin = 'miter';
+    }
+  }
+
+  // Seawall along the bay
+  if (v.l < 20) {
+    ctx.strokeStyle = PAL.neon[1]; ctx.beginPath(); ctx.moveTo(0, v.t); ctx.lineTo(0, v.b);
+    ctx.globalAlpha = 0.25; ctx.lineWidth = 11; ctx.stroke(); ctx.globalAlpha = 1; ctx.lineWidth = 3.5; ctx.stroke();
+  }
+
+  // ---- Art Deco blocks: dark roofs with stacked neon speed lines
+  for (let i = i0; i < Math.min(VICE_COLS, i1 + 1); i++) for (let j = j0; j <= j1; j++) {
+    const b = map.blockRect(i, j);
+    ctx.fillStyle = PAL.sidewalk; ctx.fillRect(b.x, b.y, b.w, b.h);
+    for (const bd of map.buildings(i, j)) {
+      drawBuilding(bd);
+      const ox = bd.x + (bd.x + bd.w / 2 - cam.x) * bd.height, oy = bd.y + (bd.y + bd.h / 2 - cam.y) * bd.height;
+      ctx.strokeStyle = PAL.neon[(Math.round(bd.x) + j * 7 & 1) ? 1 : 0]; ctx.globalAlpha = 0.55; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let k = 0; k < 3; k++) { ctx.moveTo(ox + 5, oy + bd.h - 18 + k * 5); ctx.lineTo(ox + bd.w - 5, oy + bd.h - 18 + k * 5); }
+      ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = PAL.curb;
+    ctx.globalAlpha = 0.25; ctx.lineWidth = 5; ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.globalAlpha = 0.9; ctx.lineWidth = 1.2; ctx.strokeRect(b.x, b.y, b.w, b.h); ctx.globalAlpha = 1;
+  }
+  // Palms: both sides of the boulevard, and along Ocean Drive's hotels
+  for (let j = j0; j <= j1; j++) for (let k = 0; k < 3; k++) {
+    const y = j * PY + sw + map.bh * (k + 0.5) / 3;
+    for (const x of [bx - bw - 7, bx + aw + bw + 7, VICE_COLS * PX - 7]) if (x > v.l - 40 && x < v.r + 40) drawPalm(x, y, time);
+  }
+  // Power-up pads
+  for (let i = Math.max(1, i0); i <= i1; i++) for (let j = j0; j <= j1 + 1; j++) if (map.isPad(i, j)) drawPad(map.padPos(i, j), i, j, time);
+}
+
+function drawFurniture(v) {
+  map.eachFurniture(v.l, v.t, v.r, v.b, (f) => {
+    if (f.kind === 'umbrella') {
+      const b = viceBroken.get(f.id);
+      let x = f.x, y = f.y, s = 1, al = 1;
+      if (b) { const t = Math.min(b.t, 0.8); if (b.t >= 0.8) return; x += b.vx * t; y += b.vy * t; s = 1 + Math.sin(t / 0.8 * Math.PI) * 0.6; al = 1 - t / 0.8; }
+      ctx.save(); ctx.translate(x, y); ctx.rotate(f.x + (b ? b.t * 9 : 0)); ctx.scale(s, s);
+      ctx.globalAlpha = al; ctx.fillStyle = '#1b0a18'; ctx.beginPath(); ctx.arc(0, 0, f.r, 0, TAU); ctx.fill();
+      ctx.fillStyle = f.color; ctx.globalAlpha = al * 0.5; ctx.beginPath();
+      for (let k = 0; k < 4; k++) { ctx.moveTo(0, 0); ctx.arc(0, 0, f.r, k * TAU / 4, k * TAU / 4 + TAU / 8); ctx.closePath(); }
+      ctx.fill();
+      ctx.strokeStyle = f.color; ctx.globalAlpha = al * 0.2; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 0, f.r, 0, TAU); ctx.stroke();
+      ctx.globalAlpha = al * 0.9; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.restore(); ctx.globalAlpha = 1;
+      return;
+    }
+    // Cabanas and lifeguard towers are solid, and as bright as buildings so they read that way.
+    const ox = (f.x + f.w / 2 - cam.x) * f.height, oy = (f.y + f.h / 2 - cam.y) * f.height, x = f.x + ox, y = f.y + oy;
+    ctx.fillStyle = PAL.wall; ctx.fillRect(f.x, f.y, f.w, f.h);
+    ctx.strokeStyle = f.color; ctx.globalAlpha = 0.4; ctx.lineWidth = 1.5; ctx.strokeRect(f.x, f.y, f.w, f.h);
+    ctx.beginPath();
+    for (const [a, b] of [[0, 0], [f.w, 0], [f.w, f.h], [0, f.h]]) { ctx.moveTo(f.x + a, f.y + b); ctx.lineTo(x + a, y + b); }
+    ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.building; ctx.fillRect(x, y, f.w, f.h);
+    ctx.fillStyle = f.color; ctx.globalAlpha = 0.28;
+    if (f.kind === 'cabana') { const long = f.w > f.h, n = 6; for (let k = 0; k < n; k += 2) if (long) ctx.fillRect(x + k * f.w / n, y, f.w / n, f.h); else ctx.fillRect(x, y + k * f.h / n, f.w, f.h / n); }
+    else { ctx.fillRect(x + f.w / 2 - 4, y + 7, 8, f.h - 14); ctx.fillRect(x + 7, y + f.h / 2 - 4, f.w - 14, 8); }
+    ctx.globalAlpha = 0.22; ctx.lineWidth = 7; ctx.strokeRect(x, y, f.w, f.h);
+    ctx.globalAlpha = 1; ctx.lineWidth = 1.8; ctx.strokeRect(x, y, f.w, f.h);
+  });
+}
+
+function coupeStyle(c) {
+  return {
+    body: '#1c0a1e', glow: c.color, stripe: c.open ? null : c.color, glass: c.open ? 'rgba(0,0,0,0)' : 'rgba(30,12,40,0.95)',
+    extra: (L, Wd) => {
+      if (!c.open) return;
+      ctx.fillStyle = '#05060d'; rr(-L * 0.28, -Wd / 2 + 2.5, L * 0.42, Wd - 5, 2.5); ctx.fill(); // open cabin
+      ctx.fillStyle = '#ffe9d0'; for (const y of [-Wd * 0.2, Wd * 0.2]) { ctx.fillRect(-L * 0.08, y - 2, 5, 4); ctx.fillRect(-L * 0.24, y - 2, 4, 4); }
+      ctx.strokeStyle = 'rgba(180,240,255,0.9)'; ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(L * 0.16, -Wd / 2 + 2); ctx.lineTo(L * 0.16, Wd / 2 - 2); ctx.stroke();
+    },
+  };
+}
+
 function drawPark(r, pi, pj, time) {
   ctx.fillStyle = PAL.park;
   ctx.fillRect(r.x, r.y, r.w, r.h);
@@ -2869,7 +3338,7 @@ function render(time) {
   ctx.translate(-cam.x, -cam.y);
   const v = viewRect();
 
-  if (map.harbor) drawHarbor(v, time); else drawCity(v, time);
+  if (map.harbor) drawHarbor(v, time); else if (map.vice) drawVice(v, time); else drawCity(v, time);
 
   // Skid marks
   ctx.lineCap = 'round';
@@ -2880,10 +3349,22 @@ function render(time) {
     ctx.globalAlpha = 0.18 * bucket;
     ctx.beginPath();
     for (const s of skids) {
-      if (s.life <= lo || s.life > hi) continue;
+      if (s.sand || s.life <= lo || s.life > hi) continue;
       ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2);
     }
     ctx.stroke();
+  }
+  if (map.vice) { // tracks in the sand
+    ctx.strokeStyle = PAL.track; ctx.lineWidth = 3;
+    for (let bucket = 1; bucket <= 4; bucket++) {
+      const lo = (bucket - 1) / 4 * SKID_LIFE, hi = bucket / 4 * SKID_LIFE;
+      ctx.globalAlpha = 0.11 * bucket;
+      ctx.beginPath();
+      for (const s of skids) if (s.sand && s.life > lo && s.life <= hi) { ctx.moveTo(s.x1, s.y1); ctx.lineTo(s.x2, s.y2); }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    drawFurniture(v);
   }
   ctx.globalAlpha = 1;
 
@@ -2912,7 +3393,7 @@ function render(time) {
 
   // Cars
   const cs = cabStyle();
-  for (const c of cabs) if (onScreen(c.x, c.y, 40)) drawCar(c, c.truck ? truckStyle(c) : cs);
+  for (const c of cabs) if (onScreen(c.x, c.y, 40)) drawCar(c, c.truck ? truckStyle(c) : c.coupe ? coupeStyle(c) : cs);
   for (const c of cops) if (onScreen(c.x, c.y, 40)) drawCar(c, copStyle(c, time));
   if (player && G.state !== 'start') {
     if (player.alive) drawCar(player, playerStyle(time));

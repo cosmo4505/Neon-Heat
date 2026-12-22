@@ -13,6 +13,7 @@ Survive as heat climbs from 1 to 5 stars: faster cruisers, SWAT vans and roadblo
 **Districts**
 - **Midtown:** a street grid of avenues, blocks and park plazas with yellow cabs.
 - **Harbor:** container yards, drift plazas and piers over open water, joined by narrow drawbridges. Dock edges are solid barriers, so you slide along them like any other wall.
+- **Vice:** a Miami-style barrier island. An Art Deco street grid with a wide palm boulevard and sports cars, then open sand along the ocean. Sand is about 15% slower and slides more, for you and the police. Umbrellas can be knocked over; cabanas, lifeguard towers and the shoreline are solid.
 
 ## Run locally
 ```bash
