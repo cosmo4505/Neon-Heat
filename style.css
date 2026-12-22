@@ -412,7 +412,7 @@ button {
 #startScreen .title { font-size: clamp(50px, min(14vw, 11vh), 100px); }
 @media (max-height: 640px) { #startScreen .tagline { display: none; } }
 /* Short, wide windows (phones on their side): title and PLAY on the left, garage on the right. */
-@media (max-height: 560px) and (min-aspect-ratio: 13 / 10) {
+@media (max-height: 640px) and (min-aspect-ratio: 13 / 10) {
   .screen { padding: 10px 20px; }
   #startScreen .panel { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; row-gap: 7px; max-width: 760px; align-items: center; justify-items: center; }
   #startScreen .panel > * { grid-column: 1; }
@@ -425,4 +425,22 @@ button {
   #overScreen .over-title { font-size: 34px; }
   #overScreen .stats { padding: 7px 16px; gap: 2px; }
   #overScreen .btn { padding: 9px 30px; }
+}
+
+/* ---------- Pause ---------- */
+.pause-btn { top: calc(62px + env(safe-area-inset-top)); }
+.pause-title { text-shadow: 0 0 8px var(--cyan), 0 0 24px var(--cyan), 0 0 50px rgba(32, 227, 255, 0.5); }
+.quit { min-height: 44px; padding: 7px 22px; }
+.hint { text-wrap: balance; }
+
+/* Game over on small screens: results left and buttons right when wide, tighter spacing when narrow. */
+@media (max-height: 440px) and (min-aspect-ratio: 13 / 10) {
+  #overScreen .panel { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: row dense; gap: 7px 24px; max-width: 720px; align-items: center; justify-items: center; }
+  #overScreen .panel > * { grid-column: 2; }
+  #overScreen .over-title, #overScreen .reason, #overScreen .stats { grid-column: 1; }
+  #overScreen .stats { grid-row: 3 / span 4; }
+}
+@media (max-height: 600px) and (max-width: 400px) {
+  #overScreen .panel { gap: 9px; }
+  #overScreen .stats { padding: 10px 16px; gap: 4px; }
 }

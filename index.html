@@ -7,6 +7,18 @@
   <meta name="description" content="NEON HEAT — an endless top-down neon getaway driving game.">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <title>NEON HEAT</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.png">
+  <!-- share:start -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="NEON HEAT">
+  <meta property="og:description" content="Outrun the police through three neon cities. Free to play in your browser.">
+  <meta property="og:url" content="https://neon-heat-ten.vercel.app/">
+  <meta property="og:image" content="https://neon-heat-ten.vercel.app/share.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <!-- share:end -->
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -39,6 +51,8 @@
 
   <button id="muteBtn" class="mute-btn" aria-label="Mute sound" title="Mute / Unmute (M)"></button>
 
+  <button id="pauseBtn" class="mute-btn pause-btn hidden" aria-label="Pause" title="Pause (Esc)"></button>
+
   <!-- Mobile power-up button -->
   <button id="powerBtn" class="power-btn hidden" aria-label="Use power-up">
     <span class="power-icon"></span>
@@ -62,8 +76,17 @@
         <p id="carGoal" class="car-goal-text"></p>
       </div>
       <button id="playBtn" class="btn">PLAY</button>
-      <p id="controlHint" class="hint">A/D or ←/→ to steer · SPACE to fire your power-up</p>
+      <p id="controlHint" class="hint">A/D or ←/→ to steer · SPACE to fire your power-up · ESC to pause</p>
       <p class="best"><b id="bestLabel">HIGH SCORE</b> <span id="bestStart">0</span></p>
+    </div>
+  </div>
+
+  <!-- Pause screen -->
+  <div id="pauseScreen" class="screen hidden">
+    <div class="panel">
+      <h2 class="over-title pause-title">PAUSED</h2>
+      <button id="resumeBtn" class="btn">RESUME</button>
+      <button id="quitBtn" class="chip quit">MAIN MENU</button>
     </div>
   </div>
 

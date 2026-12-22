@@ -27,6 +27,30 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) { /* private mode */ } },
 };
+
+// Poki's game events. Only the Poki build loads their SDK (see tools/build_poki.py); on any other
+// site, or when the SDK is blocked, every call here does nothing.
+const Poki = {
+  sdk: window.PokiSDK || null, ready: null, playing: false, busy: false,
+  send(name, ...args) { if (this.sdk) this.ready.then(() => this.sdk[name](...args)).catch(() => {}); },
+  load() {
+    if (!this.sdk) return;
+    try { this.ready = Promise.resolve(this.sdk.init()).catch(() => {}); } catch (e) { this.ready = Promise.resolve(); }
+    this.send('gameLoadingFinished');
+    this.send('movePill', 0, 120); // phones: keep their button clear of the score
+  },
+  start() { if (!this.playing) { this.playing = true; this.send('gameplayStart'); } },
+  stop() { if (this.playing) { this.playing = false; this.send('gameplayStop'); } },
+  // A chance for an ad between runs. Sound and input stay off until it is over.
+  between(next) {
+    if (!this.sdk) { next(); return; }
+    if (this.busy) return;
+    this.busy = true;
+    if (Sound.ctx) Sound.ctx.suspend();
+    const done = () => { this.busy = false; next(); };
+    this.ready.then(() => this.sdk.commercialBreak()).then(done, done);
+  },
+};
 const fmt = (n) => Math.floor(n).toLocaleString('en-US');
 
 // =====================================================================
@@ -657,6 +681,7 @@ const ORB_ICON = {
 const STREET_ORB_MAX = 3;
 
 const MUTE_ON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
+const PAUSE_SVG = '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>';
 const MUTE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M17 9l5 6M22 9l-5 6"/></svg>';
 
 // =====================================================================
@@ -1101,6 +1126,13 @@ const isTouch = window.matchMedia('(pointer: coarse)').matches || 'ontouchstart'
 
 window.addEventListener('keydown', (e) => {
   const k = e.key;
+  if (k === 'ArrowUp' || k === 'ArrowDown') e.preventDefault(); // never scroll a page the game is embedded in
+  if (Poki.busy) { e.preventDefault(); return; }
+  if (G.userPaused) {
+    if (k === 'm' || k === 'M') toggleMute();
+    else if (k === 'Escape' || k === 'p' || k === 'P' || ((k === ' ' || k === 'Enter') && e.target !== ui.quit)) { e.preventDefault(); if (!e.repeat) resumeGame(); }
+    return;
+  }
   if (k === 'ArrowLeft' || k === 'a' || k === 'A') { keys.left = true; e.preventDefault(); }
   else if (k === 'ArrowRight' || k === 'd' || k === 'D') { keys.right = true; e.preventDefault(); }
   else if (k === ' ' || k === 'Spacebar') {
@@ -1110,7 +1142,8 @@ window.addEventListener('keydown', (e) => {
   else if (k === 'Enter' || k === 'r' || k === 'R') {
     if (G.state === 'start' && k === 'Enter' && !(e.target.closest && e.target.closest('.car'))) startGame();
     else if (G.state === 'over' && G.overShown && e.target !== ui.menu && e.target !== ui.overDistrictBtn && e.target !== ui.overCarBtn) startGame();
-  } else if (k === 'Escape' && G.state === 'over' && G.overShown) goToMenu();
+  } else if ((k === 'Escape' || k === 'p' || k === 'P') && G.state === 'play') { if (!e.repeat) pauseGame(); }
+  else if (k === 'Escape' && G.state === 'over' && G.overShown) goToMenu();
 });
 window.addEventListener('keyup', (e) => {
   const k = e.key;
@@ -1118,6 +1151,8 @@ window.addEventListener('keyup', (e) => {
   else if (k === 'ArrowRight' || k === 'd' || k === 'D') keys.right = false;
 });
 window.addEventListener('blur', () => { keys.left = keys.right = false; touchSides.clear(); });
+
+window.addEventListener('wheel', (e) => { if (!e.target.closest || !e.target.closest('.screen')) e.preventDefault(); }, { passive: false });
 
 canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1152,6 +1187,7 @@ const ui = {
   finalScore: $('finalScore'), finalWrecked: $('finalWrecked'), finalBest: $('finalBest'), finalBestLabel: $('finalBestLabel'), bestLabel: $('bestLabel'),
   garage: $('garage'), cars: $('cars'), carStats: $('carStats'), carPerk: $('carPerk'), carGoal: $('carGoal'), carBar: $('carBar'),
   overCarBtn: $('overCarBtn'), overCar: $('overCar'), unlock: $('unlock'), careerLine: $('careerLine'),
+  pauseBtn: $('pauseBtn'), pause: $('pauseScreen'), resume: $('resumeBtn'), quit: $('quitBtn'),
   newBest: $('newBest'), reason: $('overReason'), hint: $('controlHint'), restartHint: $('restartHint'),
 };
 const hudCache = {};
@@ -1174,6 +1210,7 @@ function renderMute() {
 }
 function toggleMute() { Sound.setMuted(!Sound.muted); renderMute(); }
 renderMute();
+ui.pauseBtn.innerHTML = PAUSE_SVG;
 ui.mute.addEventListener('click', (e) => { e.stopPropagation(); Sound.init(); toggleMute(); ui.mute.blur(); });
 
 ui.play.addEventListener('click', () => startGame());
@@ -1241,6 +1278,44 @@ ui.overCarBtn.addEventListener('click', () => {
   ui.overCarBtn.blur();
 });
 
+// ---- Pause ----
+function pauseGame() {
+  if (G.state !== 'play' || G.userPaused) return;
+  G.userPaused = G.paused = true;
+  keys.left = keys.right = false; touchSides.clear();
+  if (Sound.ctx) Sound.ctx.suspend();
+  ui.pause.classList.remove('hidden');
+  ui.pauseBtn.classList.add('hidden'); ui.power.classList.add('hidden');
+  if (!isTouch) ui.resume.focus({ preventScroll: true });
+  Poki.stop();
+}
+function closePause() {
+  G.userPaused = G.paused = false;
+  last = performance.now();
+  if (Sound.ctx) Sound.ctx.resume();
+  ui.pause.classList.add('hidden');
+  ui.resume.blur(); ui.quit.blur();
+}
+function resumeGame() {
+  if (!G.userPaused) return;
+  closePause();
+  ui.pauseBtn.classList.remove('hidden'); ui.power.classList.toggle('hidden', !isTouch);
+  Poki.start();
+}
+// Leaving mid-run still banks the score.
+function quitRun() {
+  if (!G.userPaused) return;
+  closePause();
+  const score = Math.floor(G.score);
+  if (score > loadBest(D, player.car)) saveBest(D, player.car, score);
+  bankCareer(score);
+  Sound.stopMusic(0.2);
+  goToMenu();
+}
+ui.pauseBtn.addEventListener('click', () => { ui.pauseBtn.blur(); pauseGame(); });
+ui.resume.addEventListener('click', () => resumeGame());
+ui.quit.addEventListener('click', () => quitRun());
+
 function goToMenu() {
   viewCar = CAR; showGarage();
   resetRun();
@@ -1249,6 +1324,7 @@ function goToMenu() {
   for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
   G.state = 'start';
   Sound.update({ speed: 0, nitro: false, active: false, heat: 1, time: 0, siren: 0, drift: 0 });
+  ui.pauseBtn.classList.add('hidden');
   ui.over.classList.add('hidden'); ui.hud.classList.add('hidden'); ui.power.classList.add('hidden');
   ui.start.classList.remove('hidden');
   ui.menu.blur();
@@ -1272,6 +1348,10 @@ function setDistrict(idx) {
 
 function startGame() {
   if (G.state === 'start' && !isUnlocked(viewCar)) { Sound.denied(); return; } // previewing a locked car
+  if (Poki.busy) return;
+  if (G.state === 'over') Poki.between(beginRun); else beginRun();
+}
+function beginRun() {
   Sound.init();
   if (D !== DISTRICTS[districtIdx]) setDistrict(districtIdx);
   resetRun();
@@ -1284,7 +1364,9 @@ function startGame() {
   ui.power.classList.toggle('hidden', !isTouch);
   for (const k in hudCache) delete hudCache[k];
   ui.play.blur(); ui.restart.blur();
+  ui.pauseBtn.classList.remove('hidden');
   showBanner(D.name + ' · RUN!');
+  Poki.start();
 }
 
 function showBanner(text) {
@@ -1446,6 +1528,8 @@ function gameOver(reason) {
   shake(24); flash('hit'); vibrate([80, 40, 120]);
   Sound.crash(true);
   G.score = Math.floor(G.time * 10) + G.wreckScore + G.driftBonus;
+  ui.pauseBtn.classList.add('hidden');
+  Poki.stop();
   G.unlocks = bankCareer(G.score); // saved at the crash, so closing the page early loses nothing
   Sound.stopMusic(1.2);
   updateHud();
@@ -3732,13 +3816,14 @@ function frame(now) {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    pauseGame(); // mid-run, coming back shows the pause screen instead of dropping straight into traffic
     G.paused = true;
     keys.left = keys.right = false; touchSides.clear();
     if (Sound.ctx) Sound.ctx.suspend();
-  } else {
+  } else if (!G.userPaused) {
     G.paused = false;
     last = performance.now();
-    if (Sound.ctx && G.state !== 'start') Sound.ctx.resume();
+    if (Sound.ctx && !Poki.busy && G.state !== 'start') Sound.ctx.resume();
   }
 });
 
@@ -3750,6 +3835,9 @@ player.alive = false;
 for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
 requestAnimationFrame(frame);
 
-// Small debug hook for automated checks (harmless in production).
+Poki.load();
+
+// debug:start (hook for automated checks; left out of the Poki build)
 window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, career, CARS, chooseCar, get car() { return CAR; }, makeCab, spawnRoadblock, startGame, usePower, gameOver, goToMenu, setDistrict, get map() { return map; }, update };
+// debug:end
 })();
