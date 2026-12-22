@@ -219,31 +219,48 @@ class CityMap {
 // grid: bands of container yard separated by water, joined by piers and narrow bridges.
 // One tile is TW x TH; everything below is in tile-local units.
 //   y 0..900    container yard, cut by a canal at x 1860..2000 (two cargo ramps, one drawbridge)
-//   y 900..1720 open water with piers; piers at x=300 and x=1060 link up through drawbridges
+//   y 900..1720 open water crossed by piers, tied together sideways by docks and short bridges
+// Rule for every edit here: no dead ends. Each piece of dock must connect at two or more places.
 // =====================================================================
 const TW = 2000, TH = 1720, YARD_H = 900, CANAL_X = 1860;
 const NAV = 40;                   // police navigation cell size (divides TW and TH exactly)
-const PIER_X = [300, 1060];       // centre lines of the through piers
+// Piers: centre line, drawbridge span (if any) and where a roadblock may stand.
+const PIERS = [
+  { x: 300,  top: YARD_H, bridge: [1230, 1390], blocks: [1040, 1600] },
+  { x: 680,  top: YARD_H, bridge: [1390, 1500], blocks: [1010, 1620] },
+  { x: 1060, top: YARD_H, bridge: [1010, 1150], blocks: [1600] },
+  { x: 1470, top: YARD_H, bridge: [1110, 1230], blocks: [1010, 1610] },
+  { x: 1780, top: 1240,   bridge: null,         blocks: [1620] }, // T-junction at the top
+];
+const LANE_X = [300, 1060];       // open north-south lanes through the yard
 const QUAY_Y = [65, YARD_H - 65]; // centre lines of the two quay roads (truck routes)
 const HARBOR_LAND = [
   { x: 0, y: 0, w: CANAL_X, h: YARD_H, kind: 'yard' },
   { x: CANAL_X, y: 15, w: 140, h: 100, kind: 'ramp' },
   { x: CANAL_X, y: 422, w: 140, h: 76, kind: 'bridge', dir: 'h' },
   { x: CANAL_X, y: 785, w: 140, h: 100, kind: 'ramp' },
-  ...PIER_X.flatMap((cx) => [
-    { x: cx - 70, y: YARD_H, w: 140, h: 330, kind: 'pier' },
-    { x: cx - 38, y: 1230, w: 76, h: 160, kind: 'bridge', dir: 'v' },
-    { x: cx - 70, y: 1390, w: 140, h: 330, kind: 'pier' },
-  ]),
-  // Dead-end piers with a turning head: a power-up waits at the tip.
-  { x: 610, y: YARD_H, w: 140, h: 280, kind: 'pier' }, { x: 560, y: 1180, w: 240, h: 200, kind: 'pier' },
-  { x: 1400, y: 1440, w: 140, h: 280, kind: 'pier' }, { x: 1350, y: 1240, w: 240, h: 200, kind: 'pier' },
+  ...PIERS.flatMap(({ x, top, bridge }) => {
+    const pier = (y0, y1) => ({ x: x - 70, y: y0, w: 140, h: y1 - y0, kind: 'pier' });
+    if (!bridge) return [pier(top, TH)];
+    return [pier(top, bridge[0]), { x: x - 38, y: bridge[0], w: 76, h: bridge[1] - bridge[0], kind: 'bridge', dir: 'v' }, pier(bridge[1], TH)];
+  }),
+  // Wide junction platforms
+  { x: 560, y: 1110, w: 240, h: 280, kind: 'pier' },
+  { x: 1350, y: 1230, w: 240, h: 250, kind: 'pier' },
+  { x: 1690, y: 1240, w: 190, h: 260, kind: 'pier' },
+  // Cross-links, deliberately uneven in height, length and width
+  { x: 370, y: 1125, w: 190, h: 90, kind: 'ramp' },
+  { x: 800, y: 1280, w: 190, h: 90, kind: 'ramp' },
+  { x: 1130, y: 1395, w: 220, h: 76, kind: 'bridge', dir: 'h' },
+  { x: 1590, y: 1250, w: 100, h: 80, kind: 'ramp' },
+  { x: 1880, y: 1395, w: 120, h: 100, kind: 'pier' }, { x: 0, y: 1395, w: 230, h: 100, kind: 'pier' }, // spans the tile seam
 ];
-const HARBOR_PADS = [{ x: 680, y: 1280 }, { x: 1470, y: 1340 }];
+const HARBOR_PADS = [{ x: 680, y: 1250 }, { x: 1470, y: 1355 }];
 const HARBOR_SHIPS = [
-  { x: 1660, y: 1250, w: 360, h: 84, color: '#ffa53d' },
-  { x: 430, y: 960, w: 76, h: 230, color: '#13e8c8' },
-  { x: 1180, y: 1480, w: 84, h: 200, color: '#ff4f6e' },
+  { x: 1600, y: 1010, w: 380, h: 84, color: '#ffa53d' },
+  { x: 450, y: 912, w: 76, h: 190, color: '#13e8c8' },
+  { x: 1220, y: 1500, w: 84, h: 200, color: '#ff4f6e' },
+  { x: 440, y: 1400, w: 84, h: 260, color: '#ffcf5a' },
 ];
 const HARBOR_CRANES = [{ x: 480, y: 790 }, { x: 900, y: 790 }, { x: 1330, y: 790 }, { x: 1680, y: 790 }];
 
@@ -253,7 +270,7 @@ class HarborMap {
     this.d = d;
     this.cache = new Map();
     this.cells = new Map();
-    this.start = { x: PIER_X[0], y: 820, a: -Math.PI / 2 };
+    this.start = { x: LANE_X[0], y: 820, a: -Math.PI / 2 };
     this.edges = this.findEdges();
   }
   landAt(x, y) {
@@ -281,17 +298,22 @@ class HarborMap {
     const field = (x0, x1, s) => {
       for (let k = 0; k < 4; k++) {
         const y = 175 + k * 166;
-        for (let x = x0 + (k % 2 ? -125 : 0), n = 0; x < x1; x += 250, n++) {
-          const a = Math.max(x, x0), b = Math.min(x + 150, x1);
+        const lo = x0 - (k % 2 ? 40 : 0), hi = Math.min(x1 + (k % 2 ? 0 : 40), CANAL_X - 90); // rows poke into the lanes in turn
+        for (let x = lo + (k % 2 ? -85 : 0), n = 0; x < hi; x += 250, n++) {
+          const a = Math.max(x, lo), b = Math.min(x + 150, hi);
           if (b - a >= 70) box(a, y, b - a, 50, 'container', s + k * 8 + n);
         }
       }
     };
     const plaza = (x0, x1, s) => {
       const cx = (x0 + x1) / 2;
-      box(x0 + 30, 190, 150, 50, 'container', s); box(x1 - 180, 660, 150, 50, 'container', s + 1);
-      if (hash2(i, j, s + 2) < 0.5) box(x0 + 30, 660, 110, 50, 'container', s + 3);
-      if (hash2(i, j, s + 4) < 0.5) box(x1 - 140, 190, 110, 50, 'container', s + 5);
+      box(x0 + 10, 190, 120, 50, 'container', s); box(x1 - 130, 660, 120, 50, 'container', s + 1);
+      if (hash2(i, j, s + 2) < 0.5) box(x0 + 10, 660, 110, 50, 'container', s + 3);
+      if (hash2(i, j, s + 4) < 0.5) box(x1 - 120, 190, 110, 50, 'container', s + 5);
+      // Islands around the drift circle: cover to loop around, with a way through on every side.
+      const dx = hash2(i, j, s + 7) < 0.5 ? -25 : 25, dy = hash2(i, j, s + 8) < 0.5 ? -20 : 20;
+      box(cx - 65 + dx, 225, 130, 50, 'container', s + 9); box(cx - 65 - dx, 625, 130, 50, 'container', s + 10);
+      box(cx - 235, 390 + dy, 50, 120, 'container', s + 11); box(cx + 185, 390 - dy, 50, 120, 'container', s + 12);
       for (const fx of [cx - 170, cx + 150]) for (const fy of [270, 610]) box(fx, fy, 20, 20, 'foot', s + 6);
       out.plaza = { x: ox + cx, y: oy + 450, x0: ox + x0, x1: ox + x1 };
     };
@@ -322,6 +344,21 @@ class HarborMap {
       }
       if (!best || depth > best.depth) best = { nx, ny, depth };
     }
+    // Dock edges are barriers: slide along them like any other wall.
+    const wet = this.waterAt(x, y);
+    let near = null;
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const u = x - i * TW, v = y - j * TH;
+      for (const e of this.edges) {
+        const dx = u - clamp(u, e.x0, e.x1), dy = v - clamp(v, e.y0, e.y1), d2 = dx * dx + dy * dy;
+        if (!near || d2 < near.d2) near = { d2, dx, dy, e };
+      }
+    }
+    if (near && (wet || near.d2 < r * r)) {
+      const d = Math.sqrt(near.d2), k = d < 1e-3 ? 0 : (wet ? -1 : 1) / d;
+      const nx = k ? near.dx * k : -near.e.nx, ny = k ? near.dy * k : -near.e.ny, depth = wet ? r + d : r - d;
+      if (!best || depth > best.depth) best = { nx, ny, depth };
+    }
     return best;
   }
   solidAt(x, y) { return !!this.collideCircle(x, y, 1); }
@@ -336,16 +373,20 @@ class HarborMap {
     return out;
   }
 
-  // Corridor under a point (piers, bridges, ramps) for the hands-off edge assist. Close to a
-  // bridge the corridor narrows to the bridge's width, so a straight run lines up with it.
-  corridor(x, y) {
-    const r = this.landAt(x, y);
-    if (!r || r.kind === 'yard') return null;
-    const u = mod(x, TW), v = mod(y, TH);
-    if (r.kind === 'ramp' || r.dir === 'h') return { vertical: false, along: v - r.y, width: r.h };
-    const cx = PIER_X.find((c) => Math.abs(u - c) < 71);
-    if (cx && (r.dir === 'v' || Math.abs(v - 1310) < 240)) return { vertical: true, along: u - (cx - 38), width: 76 };
-    return r.w > 140 ? null : { vertical: true, along: u - r.x, width: r.w };
+  // Sideways nudge that keeps a hands-off car on the deck. (dx, dy) is the axis it is driving
+  // along; looking ahead lines the car up with a narrower bridge before it gets there.
+  edgePush(x, y, dx, dy) {
+    const sx = -dy, sy = dx, KEEP = 26, wet = (d, s) => this.waterAt(x + dx * d + sx * s, y + dy * d + sy * s);
+    const gap = (d, dir) => { for (let s = 2; s < KEEP; s += 3) if (wet(d, s * dir)) return s; return KEEP; };
+    for (let d = 0; d <= 210; d += 30) {
+      if (wet(d, 0)) { // off to one side of what's ahead: head for the nearer deck, if any
+        for (let s = 4; s <= 60; s += 4) for (const dir of [1, -1]) if (!wet(d, s * dir) && !wet(d, (s + KEEP) * dir)) return (s + KEEP) * dir;
+        return 0;
+      }
+      const l = gap(d, -1), r = gap(d, 1);
+      if (l < KEEP !== r < KEEP) return l < KEEP ? KEEP - l : r - KEEP;
+    }
+    return 0;
   }
 
   // ---- Navigation cells: open = a car fits here without touching a solid or the water.
@@ -369,26 +410,6 @@ class HarborMap {
     const d = Math.hypot(x1 - x0, y1 - y0);
     for (let s = 30; s < d - 15; s += 20) if (!this.openAt(x0 + (x1 - x0) * s / d, y0 + (y1 - y0) * s / d)) return false;
     return true;
-  }
-  // Nearest roomy spot to a point, facing the longest clear run. busy(x, y, r) rejects spots with cars.
-  safeSpot(x, y, busy) {
-    const c0 = Math.floor(x / NAV), r0 = Math.floor(y / NAV), list = [];
-    for (let a = -16; a <= 16; a++) for (let b = -16; b <= 16; b++) list.push([a, b, a * a + b * b]);
-    list.sort((p, q) => p[2] - q[2]);
-    for (const strict of [true, false]) for (const [a, b] of list) {
-      const cx = c0 + a, cy = r0 + b;
-      if (!this.roomy(cx, cy)) continue;
-      const px = (cx + 0.5) * NAV, py = (cy + 0.5) * NAV;
-      if (strict && busy && busy(px, py, 80)) continue;
-      let best = null;
-      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
-        let n = 0;
-        while (n < 14 && this.open(cx + dx * (n + 1), cy + dy * (n + 1)) && !(strict && busy && busy(px + dx * NAV * (n + 1), py + dy * NAV * (n + 1), 34))) n++;
-        if (!best || n > best.n) best = { n, a: Math.atan2(dy, dx) };
-      }
-      if (best.n >= 7) return { x: px, y: py, a: best.a };
-    }
-    return { ...this.start };
   }
   // Breadth-first distances to (x, y) over a window around it; cars follow them downhill.
   field(x, y) {
@@ -415,7 +436,7 @@ class HarborMap {
     return { at: (cx, cy) => (cx < x0 || cy < y0 || cx >= x0 + n || cy >= y0 + n ? -1 : dist[(cy - y0) * n + cx - x0]) };
   }
 
-  // Every stretch of land border that drops into water (for the hazard stripes).
+  // Every stretch of land border that meets water: collision barriers and their markings.
   findEdges() {
     const out = [];
     for (const r of HARBOR_LAND) for (const [x, y, dx, dy, len, nx, ny] of [
@@ -457,8 +478,6 @@ const ROADBLOCK_PERIOD = 3;  // seconds per sway cycle
 const COMBO_WINDOW = 3.5;    // seconds to land the next scoring move and keep the combo alive
 const COMBO_STEP = 0.5;      // each move in a chain adds ×0.5 ...
 const COMBO_MAX = 3;         // ... up to ×3
-const WATER_COST = 2;        // armor lost by driving into the harbor
-const SINK_TIME = 0.9;       // seconds between the splash and the respawn
 const EMP_POINTS = 75;      // per moving cop stalled
 const OIL_POINTS = 100;     // per cop spun out (a crash afterwards still pays the wreck bonus)
 const REPAIR_FIRST = 15;    // seconds before the first armor repair can appear
@@ -698,7 +717,6 @@ const Sound = {
     this.tone('square', 70, 30, 0.7, 0.12);
     this.burst(0.8, 'bandpass', 5000, 200, 0.22);
   },
-  splash() { this.burst(0.7, 'lowpass', 2400, 180, 0.6); this.tone('sine', 190, 45, 0.45, 0.3); },
   heat() { this.tone('square', 440, 440, 0.12, 0.1); this.tone('square', 660, 660, 0.16, 0.1, 0.14); },
   denied() { this.tone('square', 160, 120, 0.12, 0.08); },
   whoosh() { this.burst(0.22, 'bandpass', 900, 3600, 0.22); this.tone('sine', 1320, 1760, 0.12, 0.05, 0.04); },
@@ -763,13 +781,17 @@ let D = DISTRICTS[districtIdx];
 let PAL = D.palette;
 let map = makeMap(D);
 
+// Each map keeps its own high score. Midtown uses the original key, so older scores carry over.
+const bestKey = (d) => (d.id === 'midtown' ? 'neonheat.best' : 'neonheat.best.' + d.id);
+const loadBest = (d) => parseInt(store.get(bestKey(d), '0'), 10) || 0;
+
 const G = {
   state: 'start', paused: false, time: 0, clock: 0,
   score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
   heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
   copSpawnT: 1.5, roadblockT: 6, cabSpawnT: 0, streetOrbT: 1, copCount: 0, repairT: REPAIR_FIRST, combo: 0, comboT: 0,
   shake: 0, overT: 0, overShown: false, reason: '',
-  best: parseInt(store.get('neonheat.best', '0'), 10) || 0,
+  best: loadBest(D),
 };
 const cam = { x: map.start.x, y: map.start.y };
 let player = null;
@@ -879,16 +901,20 @@ const ui = {
   start: $('startScreen'), over: $('overScreen'), play: $('playBtn'), restart: $('restartBtn'), menu: $('menuBtn'),
   overDistrictBtn: $('overDistrictBtn'), overDistrict: $('overDistrict'),
   district: $('districtBtn'), districtName: $('districtName'), bestStart: $('bestStart'),
-  finalScore: $('finalScore'), finalWrecked: $('finalWrecked'), finalBest: $('finalBest'),
+  finalScore: $('finalScore'), finalWrecked: $('finalWrecked'), finalBest: $('finalBest'), finalBestLabel: $('finalBestLabel'), bestLabel: $('bestLabel'),
   newBest: $('newBest'), reason: $('overReason'), hint: $('controlHint'), restartHint: $('restartHint'),
 };
 const hudCache = {};
+function showStartBest() {
+  ui.bestLabel.textContent = D.name + ' HIGH SCORE';
+  ui.bestStart.textContent = fmt(G.best);
+}
 
 if (isTouch) {
   ui.hint.textContent = 'Press and hold the left or right side of the screen to steer · tap the big button for your power-up';
   ui.restartHint.textContent = 'Tap DISTRICT to pick the map for your next run';
 }
-ui.bestStart.textContent = fmt(G.best);
+showStartBest();
 ui.districtName.textContent = ui.overDistrict.textContent = D.name;
 
 function renderMute() {
@@ -936,6 +962,7 @@ ui.power.addEventListener('pointerleave', unpress);
 function setDistrict(idx) {
   D = DISTRICTS[idx]; PAL = D.palette; map = makeMap(D); harborNav.chase = null;
   ui.districtName.textContent = D.name;
+  G.best = loadBest(D); showStartBest();
   cabs = []; cam.x = map.start.x; cam.y = map.start.y;
 }
 
@@ -1122,11 +1149,11 @@ function showGameOver() {
   G.overShown = true;
   const score = Math.floor(G.score);
   const isBest = score > G.best;
-  if (isBest) { G.best = score; store.set('neonheat.best', score); }
+  if (isBest) { G.best = score; store.set(bestKey(D), score); }
   ui.finalScore.textContent = fmt(score);
   ui.finalWrecked.textContent = fmt(G.wrecked);
   ui.finalBest.textContent = fmt(G.best);
-  ui.bestStart.textContent = fmt(G.best);
+  ui.finalBestLabel.textContent = D.name + ' HIGH SCORE';
   ui.newBest.classList.toggle('hidden', !isBest);
   ui.reason.textContent = G.reason;
   ui.over.classList.remove('hidden');
@@ -1135,7 +1162,7 @@ function showGameOver() {
 }
 
 function usePower() {
-  if (!player.alive || player.sinkT > 0 || G.powerCD > 0) return;
+  if (!player.alive || G.powerCD > 0) return;
   if (G.charges <= 0) { Sound.denied(); return; }
   G.charges -= 1;
   G.powerCD = 0.35;
@@ -1373,73 +1400,29 @@ function spawnCab(fx, fy, anywhere) {
 }
 
 // =====================================================================
-// Harbor gameplay: water, police routing, trucks and spawning
+// Harbor gameplay: police routing, trucks and spawning
 // =====================================================================
 const harborNav = { t: 0, chase: null, ahead: null };
 const carNear = (x, y, r) => cops.some((c) => Math.hypot(c.x - x, c.y - y) < r) || cabs.some((c) => Math.hypot(c.x - x, c.y - y) < r + (c.half || 0));
 
-function splash(x, y) {
-  for (let i = 0; i < 26; i++) {
-    const a = rand(0, TAU), s = rand(40, 230);
-    addParticle({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.4, 1), max: 1, size: rand(1.5, 4), color: Math.random() < 0.5 ? '#7ff6ff' : '#1fb8c9', glow: true, drag: 3 });
-  }
-  for (const g of [150, 80]) addParticle({ x, y, vx: 0, vy: 0, life: 0.9, max: 0.9, size: 6, color: '#3fe9ff', glow: true, ring: true, drag: 0, grow: g });
-  if (onScreen(x, y, 150)) Sound.splash();
-}
-
-// Player drove into the water: 2 armor, or the run if that is all that's left.
-function playerSplash() {
-  const p = player;
-  splash(p.x, p.y);
-  G.nitroT = 0; G.driftChain = 0;
-  p.vx = p.vy = 0;
-  if (p.armor <= WATER_COST) { p.armor = 0; p.sunk = true; gameOver('SUNK IN THE HARBOR'); return; }
-  p.armor -= WATER_COST;
-  p.sinkT = SINK_TIME;
-  p.respawn = map.safeSpot(p.x, p.y, carNear);
-  shake(10); flash('hit'); vibrate(80);
-  popup(0, 0, 'SPLASH!  -' + WATER_COST + ' ARMOR', '#3fe9ff');
-}
-function playerRespawn() {
-  const p = player, s = map.safeSpot(p.respawn.x, p.respawn.y, carNear);
-  Object.assign(p, { x: s.x, y: s.y, a: s.a, vx: Math.cos(s.a) * 120, vy: Math.sin(s.a) * 120, sinkT: 0, steer: 0, steerHold: 0, slip: 0, drifting: false, wheels: null, wall: null, bumpT: 0, invuln: 2.5 });
-  for (const c of cops) c.hitCD = Math.max(c.hitCD, 1.6); // anyone waiting on the dock peels off first
-}
-
-function copSplash(c) {
-  splash(c.x, c.y);
-  const wasWreck = c.wrecked;
-  c.wrecked = true; c.wreckT = 0;
-  if (wasWreck || G.state !== 'play' || Math.hypot(c.x - player.x, c.y - player.y) > 700) return;
-  G.wrecked += 1; G.clock += 3;
-  award(c.type === 'swat' ? 500 : 250, 'SPLASHDOWN', '#3fe9ff');
-  if (Math.random() < 0.6) { const s = map.safeSpot(c.x, c.y); orbs.push({ x: s.x, y: s.y, type: randomOrbType(), life: 14, t: 0 }); }
-}
-
 function harborTick(dt) {
   const p = player;
-  if (p.sinkT > 0) { p.sinkT -= dt; if (p.sinkT <= 0) playerRespawn(); }
-  else if (p.alive && map.waterAt(p.x, p.y)) playerSplash();
-  for (const c of cops) if (!c.static && c.wreckT >= 0 && !(c.wrecked && c.wreckT <= 0) && map.waterAt(c.x, c.y)) copSplash(c);
-  for (const c of cabs) if (c.knocked && c.knockT < 90 && map.waterAt(c.x, c.y)) { splash(c.x, c.y); c.knockT = 99; }
   harborNav.t -= dt;
   if (harborNav.t <= 0 || !harborNav.chase) {
     harborNav.t = 0.25;
-    const at = p.sinkT > 0 ? p.respawn : p;
-    harborNav.chase = map.field(at.x, at.y);
-    harborNav.ahead = p.sinkT > 0 ? harborNav.chase : map.field(p.x + p.vx * 1.5, p.y + p.vy * 1.5);
+    harborNav.chase = map.field(p.x, p.y);
+    harborNav.ahead = map.field(p.x + p.vx * 1.5, p.y + p.vy * 1.5);
   }
 }
 
 // Far away, police follow the docks and bridges. Within 260 units and with a clear run they
-// stare at the player and forget about the edge: that is the opening to bait them off a pier.
+// drive straight at the player.
 function harborCopAngle(c) {
-  const p = player, at = p.sinkT > 0 ? p.respawn : p;
-  const dist = Math.hypot(at.x - c.x, at.y - c.y);
+  const p = player;
+  const dist = Math.hypot(p.x - c.x, p.y - c.y);
   c.tDist = dist;
-  c.blind = p.alive && !(p.sinkT > 0) && dist < 260 && map.clearLine(c.x, c.y, p.x, p.y);
-  if (c.blind) c.lockT = G.time;
-  if (c.blind) return Math.atan2(p.y + p.vy * 0.45 - c.y, p.x + p.vx * 0.45 - c.x);
+  c.locked = p.alive && dist < 260 && map.clearLine(c.x, c.y, p.x, p.y);
+  if (c.locked) return Math.atan2(p.y + p.vy * 0.45 - c.y, p.x + p.vx * 0.45 - c.x);
   if (c.aim && G.time < c.aimT) return Math.atan2(c.aim.y - c.y, c.aim.x - c.x);
   const field = c.role !== 'chase' && dist > 300 ? harborNav.ahead : harborNav.chase;
   let cx = Math.floor(c.x / NAV), cy = Math.floor(c.y / NAV), d = field ? field.at(cx, cy) : -1;
@@ -1455,7 +1438,7 @@ function harborCopAngle(c) {
   }
   if (!field) return c.a;
   c.lost = 0;
-  if (d === 0) return Math.atan2(at.y - c.y, at.x - c.x);
+  if (d === 0) return Math.atan2(p.y - c.y, p.x - c.x);
   let aim = null;
   for (let k = 0; k < 9 && d > 0; k++) {
     for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (field.at(cx + a, cy + b) === d - 1) { cx += a; cy += b; d--; break; }
@@ -1466,20 +1449,9 @@ function harborCopAngle(c) {
   c.aim = aim; c.aimT = G.time + 0.1;
   return Math.atan2(aim.y - c.y, aim.x - c.x);
 }
-// Slow down for water ahead (unless locked on), and hold back while the player is in the water.
+// Brake for a dock edge ahead, unless locked on to the player.
 function harborCopPace(c) {
-  if (player.sinkT > 0) return 0.35;
-  return !c.blind && map.waterAt(c.x + c.vx * 0.32, c.y + c.vy * 0.32) ? 0.4 : 1;
-}
-
-// Police that aren't locked on don't creep off a dock on their own: at low speed they stop at
-// the lip. A charge at the player, an oil spin or a shove still sends them in.
-function harborCurb(c, px, py) {
-  if (G.time - (c.lockT == null ? -9 : c.lockT) < 0.8 || Math.hypot(c.vx, c.vy) > 170) return;
-  if (!map.waterAt(c.x, c.y) || map.waterAt(px, py)) return;
-  if (!map.waterAt(c.x, py)) { c.y = py; c.vy = 0; }
-  else if (!map.waterAt(px, c.y)) { c.x = px; c.vx = 0; }
-  else { c.x = px; c.y = py; c.vx = c.vy = 0; }
+  return !c.locked && map.waterAt(c.x + c.vx * 0.32, c.y + c.vy * 0.32) ? 0.4 : 1;
 }
 
 // A random roomy spot at distance d0..d1 from the player, optionally in front of them.
@@ -1516,14 +1488,14 @@ function harborStreetOrb(type) {
 // Roadblocks close off a pier (never the bridge itself) or a quay road ahead of the player.
 function harborRoadblock() {
   const p = player, sp = Math.hypot(p.vx, p.vy);
-  if (sp < 120 || p.sinkT > 0) return false;
+  if (sp < 120) return false;
   const vertical = Math.abs(p.vy) > Math.abs(p.vx), spots = [];
   if (Math.max(Math.abs(p.vx), Math.abs(p.vy)) / sp < 0.85) return false;
   const i = Math.floor(p.x / TW), j = Math.floor(p.y / TH);
   if (vertical) {
-    const lane = PIER_X.find((c) => Math.abs(mod(p.x, TW) - c) < 75);
+    const lane = PIERS.find((c) => Math.abs(mod(p.x, TW) - c.x) < 75);
     if (!lane) return false;
-    for (let k = -1; k <= 1; k++) for (const v of [1040, 1590]) spots.push({ x: i * TW + lane, y: (j + k) * TH + v, w: 140 });
+    for (let k = -1; k <= 1; k++) for (const v of lane.blocks) spots.push({ x: i * TW + lane.x, y: (j + k) * TH + v, w: 140 });
   } else {
     const lane = QUAY_Y.find((c) => Math.abs(mod(p.y, TH) - c) < 65);
     if (!lane) return false;
@@ -1662,7 +1634,6 @@ function updatePlayer(dt) {
     if (Math.random() < 0.5) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), vx: rand(-15, 15), vy: rand(-40, -10), life: 1.5, max: 1.5, size: rand(5, 10), color: 'rgba(50,50,65,0.5)', glow: false, drag: 0.5, grow: 12 });
     return;
   }
-  if (p.sinkT > 0) return; // in the water: harborTick brings the car back
   const input = steerInput();
   p.steer += (input - p.steer) * Math.min(1, dt * 14);
   p.bumpT = Math.max(0, (p.bumpT || 0) - dt);
@@ -1707,11 +1678,13 @@ function updatePlayer(dt) {
     const off = angDiff(p.a, axis);
     if (Math.abs(off) < ASSIST_ANGLE) {
       p.a += off * Math.min(1, dt * 8);
-      const co = map.harbor && map.corridor(p.x, p.y);
-      if (co) {
-        const push = co.along < 26 ? 26 - co.along : co.width - co.along < 26 ? co.width - co.along - 26 : 0;
-        const lined = co.vertical === Math.abs(Math.sin(p.a)) > 0.7;
-        if (push && lined) { if (co.vertical) p.x += push * Math.min(1, dt * 4); else p.y += push * Math.min(1, dt * 4); }
+      if (map.harbor) {
+        const c = Math.cos(p.a), n = Math.sin(p.a), vert = Math.abs(n) > Math.abs(c);
+        const dx = vert ? 0 : Math.sign(c), dy = vert ? Math.sign(n) : 0;
+        if (Math.max(Math.abs(c), Math.abs(n)) > 0.9) {
+          const push = map.edgePush(p.x, p.y, dx, dy) * Math.min(1, dt * 4);
+          p.x -= dy * push; p.y += dx * push;
+        }
       }
       const rd = map.harbor ? { park: true } : map.roadInfo(p.x, p.y);
       if (!rd.park && rd.inV !== rd.inH) {
@@ -1866,7 +1839,6 @@ function updateCop(c, dt) {
     let desired = copDesiredAngle(c);
     if (c.reverseT > 0) {
       c.reverseT -= dt;
-      if (map.harbor && map.waterAt(c.x - fx * 34, c.y - fy * 34)) c.reverseT = 0; // don't back off the dock
       const diff = angDiff(c.a, desired);
       c.a -= clamp(diff * 3, -2, 2) * dt;
       vf += (-160 - vf) * Math.min(1, dt * 3);
@@ -1893,9 +1865,7 @@ function updateCop(c, dt) {
     vl *= Math.exp(-8 * dt);
   }
   c.vx = fx * vf + rx * vl; c.vy = fy * vf + ry * vl;
-  const px = c.x, py = c.y;
   c.x += c.vx * dt; c.y += c.vy * dt;
-  if (map.harbor && c.spin <= 0) harborCurb(c, px, py);
 
   const hit = collideWalls(c, 0.2);
   if (hit && hit.impact > 0) {
@@ -1978,12 +1948,11 @@ function update(dt) {
   if (map.harbor) harborTick(dt);
 
   const p = player;
-  const onRoad = p.alive && !(p.sinkT > 0); // nothing can touch the player while in the water
   const pfx = Math.cos(p.a), pfy = Math.sin(p.a);
   const nitro = G.nitroT > 0;
 
   // Player vs cops
-  if (onRoad) {
+  if (p.alive) {
     for (const c of cops) {
       if (c.wrecked) continue;
       const min = p.r + c.r;
@@ -2021,7 +1990,7 @@ function update(dt) {
   }
 
   // Player vs cabs
-  if (onRoad) {
+  if (p.alive) {
     for (const c of cabs) {
       const min = p.r + c.r;
       const sp = spine(c, p.x, p.y);
@@ -2072,7 +2041,7 @@ function update(dt) {
   }
 
   // Near misses: a vehicle passes within a few units at real closing speed without touching.
-  if (onRoad && G.state === 'play') {
+  if (p.alive && G.state === 'play') {
     const ps = Math.hypot(p.vx, p.vy);
     const check = (c, kind) => {
       const sp = spine(c, p.x, p.y);
@@ -2119,7 +2088,7 @@ function update(dt) {
   // Orbs & pads
   for (const o of orbs) {
     o.life -= dt; o.t += dt;
-    if (onRoad && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
+    if (p.alive && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
   }
   orbs = orbs.filter((o) => o.life > 0 && (!o.street || Math.hypot(o.x - p.x, o.y - p.y) < 1500));
   if (playing) {
@@ -2144,7 +2113,7 @@ function update(dt) {
     }
   }
   if (map.harbor) {
-    for (const q of onRoad ? map.padsIn(p.x - 34, p.y - 34, p.x + 34, p.y + 34) : []) {
+    for (const q of p.alive ? map.padsIn(p.x - 34, p.y - 34, p.x + 34, p.y + 34) : []) {
       const st = padState(q.i, q.j);
       if (G.time < st.next || Math.hypot(q.x - p.x, q.y - p.y) >= 34) continue;
       const type = padType(q.i, q.j, st);
@@ -2435,16 +2404,17 @@ function drawContainer(b) {
   ctx.fill();
   ctx.strokeStyle = b.color; ctx.globalAlpha = 0.3; ctx.lineWidth = 1; ctx.stroke();
   // Two containers side by side; sheds and crane feet are a single box.
-  const lanes = b.kind === 'container' ? 2 : 1, bh = b.h / lanes;
+  const lanes = b.kind === 'container' ? 2 : 1, tall = b.h > b.w && lanes > 1, bw = tall ? b.w / 2 : b.w, bh = tall ? b.h : b.h / lanes, cut = lanes > 1 ? 1.5 : 0;
   for (let k = 0; k < lanes; k++) {
-    const rx = x + ox, ry = y + oy + k * bh, rh = bh - (lanes > 1 ? 1.5 : 0);
-    ctx.globalAlpha = 1; ctx.fillStyle = PAL.building; ctx.fillRect(rx, ry, b.w, rh);
+    const rx = x + ox + (tall ? k * bw : 0), ry = y + oy + (tall ? 0 : k * bh), rw = bw - (tall ? cut : 0), rh = bh - (tall ? 0 : cut);
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.building; ctx.fillRect(rx, ry, rw, rh);
     ctx.strokeStyle = k ? b.color2 : b.color;
-    ctx.globalAlpha = 0.2; ctx.lineWidth = 6; ctx.strokeRect(rx, ry, b.w, rh);
-    ctx.globalAlpha = 1; ctx.lineWidth = 1.5; ctx.strokeRect(rx, ry, b.w, rh);
+    ctx.globalAlpha = 0.2; ctx.lineWidth = 6; ctx.strokeRect(rx, ry, rw, rh);
+    ctx.globalAlpha = 1; ctx.lineWidth = 1.5; ctx.strokeRect(rx, ry, rw, rh);
     ctx.globalAlpha = 0.28; ctx.lineWidth = 1;
     ctx.beginPath();
-    if (b.kind === 'container') for (let q = rx + 9; q < rx + b.w - 4; q += 9) { ctx.moveTo(q, ry + 4); ctx.lineTo(q, ry + rh - 4); }
+    if (tall) for (let q = ry + 9; q < ry + rh - 4; q += 9) { ctx.moveTo(rx + 4, q); ctx.lineTo(rx + rw - 4, q); }
+    else if (b.kind === 'container') for (let q = rx + 9; q < rx + b.w - 4; q += 9) { ctx.moveTo(q, ry + 4); ctx.lineTo(q, ry + rh - 4); }
     else if (b.kind === 'shed') { ctx.moveTo(rx + b.w / 2, ry); ctx.lineTo(rx + b.w / 2, ry + rh); for (let q = ry + 20; q < ry + rh; q += 20) { ctx.moveTo(rx + 6, q); ctx.lineTo(rx + b.w - 6, q); } }
     else { ctx.moveTo(rx, ry); ctx.lineTo(rx + b.w, ry + rh); ctx.moveTo(rx + b.w, ry); ctx.lineTo(rx, ry + rh); }
     ctx.stroke();
@@ -2496,11 +2466,16 @@ function drawHarbor(v, time) {
     ctx.globalAlpha = 1; ctx.strokeStyle = PAL.lane; ctx.lineWidth = 2; ctx.setLineDash([24, 20]);
     ctx.beginPath();
     for (const y of QUAY_Y) { ctx.moveTo(ox, oy + y); ctx.lineTo(ox + TW, oy + y); }
-    for (const x of PIER_X) { ctx.moveTo(ox + x, oy + 150); ctx.lineTo(ox + x, oy + 750); ctx.moveTo(ox + x, oy + 920); ctx.lineTo(ox + x, oy + 1225); ctx.moveTo(ox + x, oy + 1395); ctx.lineTo(ox + x, oy + 1700); }
+    for (const x of LANE_X) { ctx.moveTo(ox + x, oy + 150); ctx.lineTo(ox + x, oy + 750); }
+    for (const q of PIERS) {
+      const b = q.bridge || [q.top, q.top];
+      if (q.bridge) { ctx.moveTo(ox + q.x, oy + q.top + 20); ctx.lineTo(ox + q.x, oy + b[0] - 5); }
+      ctx.moveTo(ox + q.x, oy + b[1] + 5); ctx.lineTo(ox + q.x, oy + TH - 20);
+    }
     ctx.stroke(); ctx.setLineDash([]);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = PAL.lane;
     ctx.font = 'bold 26px "Avenir Next", "Segoe UI", sans-serif'; ctx.globalAlpha = 0.4;
-    PIER_X.forEach((x, k) => { const n = 1 + mod(i * 4 + j * 3 + k, 9); ctx.fillText('PIER ' + n, ox + x, oy + 965); ctx.fillText('PIER ' + n, ox + x, oy + 1655); });
+    PIERS.forEach((q, k) => { const n = 1 + mod(i * 4 + j * 3 + k, 9); if (q.bridge) ctx.fillText('PIER ' + n, ox + q.x, oy + 965); ctx.fillText('PIER ' + n, ox + q.x, oy + 1655); });
     ctx.globalAlpha = 1;
 
     // Drift plaza rings
@@ -2513,12 +2488,12 @@ function drawHarbor(v, time) {
       ctx.fillStyle = PAL.curb; ctx.globalAlpha = 0.3; ctx.fillText('YARD ' + (1 + mod(i * 5 + j * 7, 24)), pz.x, pz.y);
       ctx.globalAlpha = 1;
     }
-    // Hazard stripes and glowing lip wherever the deck drops into the water
-    ctx.strokeStyle = '#0b0a04'; ctx.lineWidth = 9; strokeSegs(edges, ox, oy, 5);
-    ctx.strokeStyle = PAL.hazard; ctx.globalAlpha = 0.8; ctx.lineWidth = 7; ctx.setLineDash([11, 11]); strokeSegs(edges, ox, oy, 5); ctx.setLineDash([]);
-    ctx.strokeStyle = PAL.curb; ctx.globalAlpha = 0.22; ctx.lineWidth = 8; strokeSegs(map.edges, ox, oy, 0);
-    ctx.globalAlpha = 0.95; ctx.lineWidth = 1.5; strokeSegs(map.edges, ox, oy, 0);
-    ctx.globalAlpha = 1;
+    // Solid barrier along every dock edge: striped kerb, glowing rail and posts
+    ctx.strokeStyle = '#0b0a04'; ctx.lineWidth = 8; strokeSegs(edges, ox, oy, 4);
+    ctx.strokeStyle = PAL.hazard; ctx.globalAlpha = 0.45; ctx.lineWidth = 5; ctx.setLineDash([11, 11]); strokeSegs(edges, ox, oy, 5); ctx.setLineDash([]);
+    ctx.strokeStyle = PAL.curb; ctx.globalAlpha = 0.25; ctx.lineWidth = 11; strokeSegs(edges, ox, oy, 0);
+    ctx.globalAlpha = 1; ctx.lineWidth = 3.5; strokeSegs(edges, ox, oy, 0);
+    ctx.strokeStyle = '#d8feff'; ctx.lineWidth = 7; ctx.setLineDash([4, 36]); strokeSegs(edges, ox, oy, 0); ctx.setLineDash([]);
     // Drawbridges: steel ribs, centre seam, rails and warning beacons
     for (const r of HARBOR_LAND) {
       if (r.kind === 'pier' || r.kind === 'yard' || !inView(v, ox + r.x, oy + r.y, r.w, r.h, 20)) continue;
@@ -2538,7 +2513,7 @@ function drawHarbor(v, time) {
       for (const [bx, by] of [[x, y], [x + r.w, y], [x, y + r.h], [x + r.w, y + r.h]]) glow('orange', bx, by, on ? 24 : 13, on ? 0.9 : 0.35);
       ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     }
-    ctx.strokeStyle = PAL.hazard; ctx.lineWidth = 3; strokeSegs(rails, ox, oy, 1);
+    ctx.strokeStyle = PAL.hazard; ctx.globalAlpha = 0.25; ctx.lineWidth = 10; strokeSegs(rails, ox, oy, 0); ctx.globalAlpha = 1; ctx.lineWidth = 3.5; strokeSegs(rails, ox, oy, 0);
     for (const b of map.solids(i, j)) {
       if (b.kind === 'tank') { if (inView(v, b.cx - b.cr, b.cy - b.cr, b.cr * 2, b.cr * 2, 30)) drawTank(b); }
       else if (inView(v, b.x, b.y, b.w, b.h, 40)) drawContainer(b);
@@ -2881,11 +2856,8 @@ function render(time) {
   for (const c of cabs) if (onScreen(c.x, c.y, 40)) drawCar(c, c.truck ? truckStyle(c) : cs);
   for (const c of cops) if (onScreen(c.x, c.y, 40)) drawCar(c, copStyle(c, time));
   if (player && G.state !== 'start') {
-    if (player.sinkT > 0) { // going under: the car shrinks and fades
-      const k = clamp(player.sinkT / SINK_TIME, 0, 1);
-      drawCar({ ...player, len: player.len * k, wid: player.wid * k }, { ...playerStyle(time), alpha: k });
-    } else if (player.alive) drawCar(player, playerStyle(time));
-    else if (!player.sunk) drawCar(player, { body: '#140810', glow: '#ff4d2e', alpha: 0.8, glass: '#050505' });
+    if (player.alive) drawCar(player, playerStyle(time));
+    else drawCar(player, { body: '#140810', glow: '#ff4d2e', alpha: 0.8, glass: '#050505' });
   }
 
   // Light pass (additive)
@@ -2903,7 +2875,7 @@ function render(time) {
     }
   }
   ctx.globalAlpha = 1;
-  if (player && G.state !== 'start' && player.alive && !(player.sinkT > 0)) {
+  if (player && G.state !== 'start' && player.alive) {
     const p = player, fx = Math.cos(p.a), fy = Math.sin(p.a);
     headlight(p.x + fx * p.len * 0.45, p.y + fy * p.len * 0.45, p.a, 240, 0.42, 0.26);
     glow('red', p.x - fx * p.len * 0.5, p.y - fy * p.len * 0.5, 16, 0.5);

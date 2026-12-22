@@ -12,7 +12,7 @@ Survive as heat climbs from 1 to 5 stars: faster cruisers, SWAT vans and roadblo
 
 **Districts**
 - **Midtown:** a street grid of avenues, blocks and park plazas with yellow cabs.
-- **Harbor:** container yards, drift plazas and piers over open water, joined by narrow drawbridges. Driving into the water costs 2 armor (or the run at 2 or less). Police that charge you near an edge can be baited in for wreck points.
+- **Harbor:** container yards, drift plazas and piers over open water, joined by narrow drawbridges. Dock edges are solid barriers, so you slide along them like any other wall.
 
 ## Run locally
 ```bash
