@@ -609,21 +609,21 @@ const ORB_INTERVAL = [7, 6, 5, 4.5, 4]; // seconds between street orbs, per heat
 const CARS = [
   {
     id: 'interceptor', name: 'INTERCEPTOR', need: 0, glow: 'pink', color: '#ff2bd6', trim: '#20e3ff', body: '#1a0626',
-    armor: 3, charges: 2, maxCharges: 3, speed: BASE_MAX, corner: CORNER_SPEED, accel: ACCEL, turn: TURN, response: 14, nitro: NITRO_TIME,
+    armor: 3, charges: 2, maxCharges: 3, speed: BASE_MAX, corner: CORNER_SPEED, accel: ACCEL, turn: TURN, response: 14, nitro: NITRO_TIME, nitroMax: NITRO_MAX,
     r: 11, len: 32, wid: 17, mass: 1,
     bars: [0.7, 0.9], perk: 'Balanced all-rounder',
   },
   {
-    id: 'volt', name: 'VOLT', need: 25000, glow: 'lime', color: '#c8ff3a', trim: '#20e3ff', body: '#0d1a08',
-    armor: 2, charges: 4, maxCharges: 4, speed: 270, corner: 196, accel: 390, turn: 4.85, response: 15, nitro: NITRO_TIME,
+    id: 'volt', name: 'VOLT', need: 15000, glow: 'lime', color: '#c8ff3a', trim: '#20e3ff', body: '#0d1a08',
+    armor: 2, charges: 4, maxCharges: 4, speed: 270, corner: 196, accel: 390, turn: 4.85, response: 15, nitro: NITRO_TIME, nitroMax: NITRO_MAX,
     r: 11, len: 34, wid: 17, mass: 1, magnet: { range: 420, every: 7 },
     bars: [0.95, 0.95], perk: 'Magnet grabs a nearby power-up every 7s',
   },
   {
-    id: 'enforcer', name: 'ENFORCER', need: 100000, glow: 'red', color: '#ff3b4e', trim: '#ffe9e0', body: '#1f070b',
-    armor: 4, charges: 2, maxCharges: 3, speed: 242, corner: 182, accel: 290, turn: 4.4, response: 10, nitro: 3,
+    id: 'enforcer', name: 'ENFORCER', need: 75000, glow: 'red', color: '#ff3b4e', trim: '#ffe9e0', body: '#1f070b',
+    armor: 4, charges: 2, maxCharges: 2, speed: 242, corner: 182, accel: 290, turn: 4.4, response: 10, nitro: 2.5, nitroMax: 390, // rams for longer, but gains no more ground than the others
     r: 13, len: 38, wid: 22, mass: 1.6, smash: true,
-    bars: [0.55, 0.65], perk: 'Smashes through traffic · Nitro Ram lasts 3s',
+    bars: [0.55, 0.65], perk: 'Smashes through traffic · Longer Nitro Ram',
   },
 ];
 
@@ -1193,7 +1193,7 @@ function chooseCar(c) {
   if (isUnlocked(c)) { CAR = c; store.set('neonheat.car', c.id); }
   showGarage();
 }
-const pips = (n) => '<i></i>'.repeat(n);
+const pips = (n, max = n) => '<i></i>'.repeat(n) + '<i class="off"></i>'.repeat(max - n); // empty slots can be filled during a run
 const nextUnlock = () => CARS.find((c) => !isUnlocked(c));
 function showGarage() {
   const c = viewCar, open = isUnlocked(c);
@@ -1207,7 +1207,7 @@ function showGarage() {
   showStartBest();
   ui.garage.style.setProperty('--cc', c.color);
   ui.carStats.innerHTML = `<span>SPEED</span><u><i style="width:${c.bars[0] * 100}%"></i></u><span>ARMOR</span><em>${pips(c.armor)}</em>`
-    + `<span>HANDLING</span><u><i style="width:${c.bars[1] * 100}%"></i></u><span>CHARGES</span><em>${pips(c.charges)}</em>`;
+    + `<span>HANDLING</span><u><i style="width:${c.bars[1] * 100}%"></i></u><span>CHARGES</span><em>${pips(c.charges, c.maxCharges)}</em>`;
   ui.carPerk.textContent = c.perk;
   const goal = open ? nextUnlock() : c;
   ui.carGoal.classList.toggle('hidden', !goal); ui.carBar.parentNode.classList.toggle('hidden', !goal); // nothing left to unlock
@@ -1515,7 +1515,9 @@ function applyOrb(type) {
     }
     return;
   }
-  if (type === 'charge') {
+  if (G.charges >= player.car.maxCharges && (type === 'charge' || type === G.gadget)) {
+    popup(player.x, player.y - 26, 'CHARGES FULL', ORB_COLORS[type]);
+  } else if (type === 'charge') {
     G.charges = Math.min(player.car.maxCharges, G.charges + 1);
     popup(player.x, player.y - 26, '+1 CHARGE', ORB_COLORS.charge);
   } else if (type === G.gadget) {
@@ -2121,7 +2123,7 @@ function updatePlayer(dt) {
   const speed = Math.hypot(p.vx, p.vy);
   const nitro = G.nitroT > 0;
   const sand = onSand(p);
-  const max = (nitro ? NITRO_MAX : p.car.speed) * (sand ? SAND_SPEED : 1);
+  const max = (nitro ? p.car.nitroMax : p.car.speed) * (sand ? SAND_SPEED : 1);
 
   // Corner assist: holding a turn eases off to CORNER_SPEED so the car fits the cross streets.
   const cornering = !nitro && Math.abs(input) > 0.5;

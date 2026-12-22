@@ -401,6 +401,7 @@ button {
 .car-stats em { display: flex; gap: 3px; }
 .car-stats u { height: 9px; }
 .car-stats em i { width: 16px; height: 11px; box-shadow: 0 0 6px -1px var(--cc); border-radius: 2px; background: var(--cc); }
+.car-stats em i.off { background: none; border: 1.5px solid var(--cc); box-shadow: none; opacity: 0.45; }
 .car-perk { margin: 0; font-size: 13px; color: var(--text); }
 .car-goal i { background: var(--yellow); }
 .car-goal-text, .career-line { margin: 0; font-size: 11px; letter-spacing: 0.08em; color: var(--dim); }
