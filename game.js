@@ -31,8 +31,8 @@ const fmt = (n) => Math.floor(n).toLocaleString('en-US');
 
 // =====================================================================
 // DISTRICTS — modular city maps.
-// To add a new map, append an object with the same shape. Grid sizes are
-// in world units; palette colors drive every piece of city rendering.
+// To add another street-grid map, append an object shaped like MIDTOWN. Grid
+// sizes are in world units; palette colors drive every piece of city rendering.
 // =====================================================================
 const DISTRICTS = [
   {
@@ -69,25 +69,18 @@ const DISTRICTS = [
   {
     id: 'harbor',
     name: 'HARBOR',
-    grid: { blockW: 300, blockH: 240, avenueW: 124, streetW: 108, parkPeriod: 7, parkSize: 2, padChance: 0.13 },
+    harbor: true, // hand-built layout instead of a street grid: see HarborMap
     palette: {
-      bg: '#03070a',
-      road: '#081016',
-      lane: 'rgba(255,170,60,0.55)',
-      laneSoft: 'rgba(60,220,200,0.18)',
-      crosswalk: 'rgba(200,255,240,0.07)',
-      sidewalk: '#0b1a1f',
-      curb: '#13c8b0',
-      building: '#060b0d',
-      wall: '#0a1418',
-      neon: ['#ffa53d', '#13e8c8', '#ff4f6e', '#5fb3ff', '#ffe14d'],
-      park: '#041013',
-      parkEdge: '#5fb3ff',
-      tree: '#13e8c8',
-      fountain: '#5fb3ff',
-      pad: '#ff4fd8',
+      bg: '#02090d',
+      water: '#042029', ripple: '#2bd9e8',
+      road: '#071319', pier: '#0a171b', deck: '#10181a',
+      lane: 'rgba(255,176,64,0.5)',
+      curb: '#1fd6e0', hazard: '#ffae2b', crane: '#ffb347',
+      building: '#050d11', wall: '#0a1b21',
+      neon: ['#ffa53d', '#19e3e8', '#ffcf5a', '#14b8a6', '#ff7a4d'],
+      pad: '#ffcf5a',
     },
-    traffic: { cabBody: '#f2b400', cabGlow: '#ffd36b', maxCabs: 12 },
+    traffic: { maxCabs: 12 },
   },
 ];
 
@@ -222,6 +215,225 @@ class CityMap {
 }
 
 // =====================================================================
+// Harbor map (infinite, deterministic). Same collision interface as CityMap, but no street
+// grid: bands of container yard separated by water, joined by piers and narrow bridges.
+// One tile is TW x TH; everything below is in tile-local units.
+//   y 0..900    container yard, cut by a canal at x 1860..2000 (two cargo ramps, one drawbridge)
+//   y 900..1720 open water with piers; piers at x=300 and x=1060 link up through drawbridges
+// =====================================================================
+const TW = 2000, TH = 1720, YARD_H = 900, CANAL_X = 1860;
+const NAV = 40;                   // police navigation cell size (divides TW and TH exactly)
+const PIER_X = [300, 1060];       // centre lines of the through piers
+const QUAY_Y = [65, YARD_H - 65]; // centre lines of the two quay roads (truck routes)
+const HARBOR_LAND = [
+  { x: 0, y: 0, w: CANAL_X, h: YARD_H, kind: 'yard' },
+  { x: CANAL_X, y: 15, w: 140, h: 100, kind: 'ramp' },
+  { x: CANAL_X, y: 422, w: 140, h: 76, kind: 'bridge', dir: 'h' },
+  { x: CANAL_X, y: 785, w: 140, h: 100, kind: 'ramp' },
+  ...PIER_X.flatMap((cx) => [
+    { x: cx - 70, y: YARD_H, w: 140, h: 330, kind: 'pier' },
+    { x: cx - 38, y: 1230, w: 76, h: 160, kind: 'bridge', dir: 'v' },
+    { x: cx - 70, y: 1390, w: 140, h: 330, kind: 'pier' },
+  ]),
+  // Dead-end piers with a turning head: a power-up waits at the tip.
+  { x: 610, y: YARD_H, w: 140, h: 280, kind: 'pier' }, { x: 560, y: 1180, w: 240, h: 200, kind: 'pier' },
+  { x: 1400, y: 1440, w: 140, h: 280, kind: 'pier' }, { x: 1350, y: 1240, w: 240, h: 200, kind: 'pier' },
+];
+const HARBOR_PADS = [{ x: 680, y: 1280 }, { x: 1470, y: 1340 }];
+const HARBOR_SHIPS = [
+  { x: 1660, y: 1250, w: 360, h: 84, color: '#ffa53d' },
+  { x: 430, y: 960, w: 76, h: 230, color: '#13e8c8' },
+  { x: 1180, y: 1480, w: 84, h: 200, color: '#ff4f6e' },
+];
+const HARBOR_CRANES = [{ x: 480, y: 790 }, { x: 900, y: 790 }, { x: 1330, y: 790 }, { x: 1680, y: 790 }];
+
+class HarborMap {
+  constructor(d) {
+    this.harbor = true;
+    this.d = d;
+    this.cache = new Map();
+    this.cells = new Map();
+    this.start = { x: PIER_X[0], y: 820, a: -Math.PI / 2 };
+    this.edges = this.findEdges();
+  }
+  landAt(x, y) {
+    const u = mod(x, TW), v = mod(y, TH);
+    for (const r of HARBOR_LAND) if (u >= r.x && u < r.x + r.w && v >= r.y && v < r.y + r.h) return r;
+    return null;
+  }
+  waterAt(x, y) { return !this.landAt(x, y); }
+  inPark() { return false; }
+
+  // Solid obstacles of tile (i, j) in world units. The container field and the drift plaza
+  // swap sides, and warehouses alternate with storage tanks, from tile to tile.
+  solids(i, j) {
+    const key = i + ',' + j;
+    let out = this.cache.get(key);
+    if (out) return out;
+    if (this.cache.size > 400) this.cache.clear();
+    out = [];
+    const ox = i * TW, oy = j * TH, neon = this.d.palette.neon;
+    const color = (s) => neon[Math.floor(hash2(i, j, s) * neon.length)];
+    const box = (x, y, w, h, kind, s) => out.push({ kind, x: ox + x, y: oy + y, w, h, color: color(s), color2: color(s + 200), height: 0.03 + hash2(i, j, s + 400) * 0.05 });
+    // West strip: warehouses or tanks, leaving the drawbridge exit clear.
+    if (hash2(i, j, 1) < 0.5) { box(60, 170, 120, 190, 'shed', 2); box(60, 560, 120, 170, 'shed', 3); }
+    else for (const [y, s] of [[220, 4], [320, 5], [610, 6], [700, 7]]) out.push({ kind: 'tank', cx: ox + 120, cy: oy + y, cr: 42, color: color(s), height: 0.05 });
+    const field = (x0, x1, s) => {
+      for (let k = 0; k < 4; k++) {
+        const y = 175 + k * 166;
+        for (let x = x0 + (k % 2 ? -125 : 0), n = 0; x < x1; x += 250, n++) {
+          const a = Math.max(x, x0), b = Math.min(x + 150, x1);
+          if (b - a >= 70) box(a, y, b - a, 50, 'container', s + k * 8 + n);
+        }
+      }
+    };
+    const plaza = (x0, x1, s) => {
+      const cx = (x0 + x1) / 2;
+      box(x0 + 30, 190, 150, 50, 'container', s); box(x1 - 180, 660, 150, 50, 'container', s + 1);
+      if (hash2(i, j, s + 2) < 0.5) box(x0 + 30, 660, 110, 50, 'container', s + 3);
+      if (hash2(i, j, s + 4) < 0.5) box(x1 - 140, 190, 110, 50, 'container', s + 5);
+      for (const fx of [cx - 170, cx + 150]) for (const fy of [270, 610]) box(fx, fy, 20, 20, 'foot', s + 6);
+      out.plaza = { x: ox + cx, y: oy + 450, x0: ox + x0, x1: ox + x1 };
+    };
+    if (hash2(i, j, 8) < 0.5) { field(370, 990, 20); plaza(1130, CANAL_X, 70); }
+    else { plaza(370, 990, 70); field(1130, CANAL_X, 20); }
+    this.cache.set(key, out);
+    return out;
+  }
+
+  collideCircle(x, y, r) {
+    let best = null;
+    const i0 = Math.floor((x - r) / TW), i1 = Math.floor((x + r) / TW);
+    const j0 = Math.floor((y - r) / TH), j1 = Math.floor((y + r) / TH);
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) for (const b of this.solids(i, j)) {
+      let nx, ny, depth;
+      if (b.kind === 'tank') {
+        const dx = x - b.cx, dy = y - b.cy, d = Math.hypot(dx, dy) || 0.001;
+        if (d >= b.cr + r) continue;
+        nx = dx / d; ny = dy / d; depth = b.cr + r - d;
+      } else {
+        const dx = x - clamp(x, b.x, b.x + b.w), dy = y - clamp(y, b.y, b.y + b.h), d2 = dx * dx + dy * dy;
+        if (d2 >= r * r) continue;
+        if (d2 > 1e-6) { const d = Math.sqrt(d2); nx = dx / d; ny = dy / d; depth = r - d; }
+        else {
+          const dl = x - b.x, dr = b.x + b.w - x, dt = y - b.y, db = b.y + b.h - y, m = Math.min(dl, dr, dt, db);
+          nx = m === dl ? -1 : m === dr ? 1 : 0; ny = nx ? 0 : m === dt ? -1 : 1; depth = m + r;
+        }
+      }
+      if (!best || depth > best.depth) best = { nx, ny, depth };
+    }
+    return best;
+  }
+  solidAt(x, y) { return !!this.collideCircle(x, y, 1); }
+
+  // Power-up pads near a point (world position plus a stable id).
+  padsIn(l, t, r, b) {
+    const out = [];
+    for (let i = Math.floor(l / TW); i <= Math.floor(r / TW); i++) for (let j = Math.floor(t / TH); j <= Math.floor(b / TH); j++) HARBOR_PADS.forEach((q, k) => {
+      const x = i * TW + q.x, y = j * TH + q.y;
+      if (x >= l && x <= r && y >= t && y <= b) out.push({ x, y, i: i * 2 + k, j });
+    });
+    return out;
+  }
+
+  // Corridor under a point (piers, bridges, ramps) for the hands-off edge assist. Close to a
+  // bridge the corridor narrows to the bridge's width, so a straight run lines up with it.
+  corridor(x, y) {
+    const r = this.landAt(x, y);
+    if (!r || r.kind === 'yard') return null;
+    const u = mod(x, TW), v = mod(y, TH);
+    if (r.kind === 'ramp' || r.dir === 'h') return { vertical: false, along: v - r.y, width: r.h };
+    const cx = PIER_X.find((c) => Math.abs(u - c) < 71);
+    if (cx && (r.dir === 'v' || Math.abs(v - 1310) < 240)) return { vertical: true, along: u - (cx - 38), width: 76 };
+    return r.w > 140 ? null : { vertical: true, along: u - r.x, width: r.w };
+  }
+
+  // ---- Navigation cells: open = a car fits here without touching a solid or the water.
+  open(cx, cy) {
+    const key = (cx + 1e5) * 1e6 + cy + 1e5;
+    let v = this.cells.get(key);
+    if (v !== undefined) return v;
+    if (this.cells.size > 80000) this.cells.clear();
+    const x = (cx + 0.5) * NAV, y = (cy + 0.5) * NAV;
+    v = !this.waterAt(x, y) && !this.collideCircle(x, y, 16);
+    for (let k = 0; v && k < 8; k++) if (this.waterAt(x + Math.cos(k * Math.PI / 4) * 16, y + Math.sin(k * Math.PI / 4) * 16)) v = false;
+    this.cells.set(key, v);
+    return v;
+  }
+  openAt(x, y) { return this.open(Math.floor(x / NAV), Math.floor(y / NAV)); }
+  roomy(cx, cy) { // open with every neighbour open: safe to appear or place things here
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (!this.open(cx + a, cy + b)) return false;
+    return true;
+  }
+  clearLine(x0, y0, x1, y1) {
+    const d = Math.hypot(x1 - x0, y1 - y0);
+    for (let s = 30; s < d - 15; s += 20) if (!this.openAt(x0 + (x1 - x0) * s / d, y0 + (y1 - y0) * s / d)) return false;
+    return true;
+  }
+  // Nearest roomy spot to a point, facing the longest clear run. busy(x, y, r) rejects spots with cars.
+  safeSpot(x, y, busy) {
+    const c0 = Math.floor(x / NAV), r0 = Math.floor(y / NAV), list = [];
+    for (let a = -16; a <= 16; a++) for (let b = -16; b <= 16; b++) list.push([a, b, a * a + b * b]);
+    list.sort((p, q) => p[2] - q[2]);
+    for (const strict of [true, false]) for (const [a, b] of list) {
+      const cx = c0 + a, cy = r0 + b;
+      if (!this.roomy(cx, cy)) continue;
+      const px = (cx + 0.5) * NAV, py = (cy + 0.5) * NAV;
+      if (strict && busy && busy(px, py, 80)) continue;
+      let best = null;
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        let n = 0;
+        while (n < 14 && this.open(cx + dx * (n + 1), cy + dy * (n + 1)) && !(strict && busy && busy(px + dx * NAV * (n + 1), py + dy * NAV * (n + 1), 34))) n++;
+        if (!best || n > best.n) best = { n, a: Math.atan2(dy, dx) };
+      }
+      if (best.n >= 7) return { x: px, y: py, a: best.a };
+    }
+    return { ...this.start };
+  }
+  // Breadth-first distances to (x, y) over a window around it; cars follow them downhill.
+  field(x, y) {
+    const R = 38, n = R * 2 + 1;
+    let gx = Math.floor(x / NAV), gy = Math.floor(y / NAV);
+    if (!this.open(gx, gy)) {
+      let best = null;
+      for (let a = -8; a <= 8; a++) for (let b = -8; b <= 8; b++) if (this.open(gx + a, gy + b) && (!best || a * a + b * b < best[2])) best = [a, b, a * a + b * b];
+      if (best) { gx += best[0]; gy += best[1]; }
+    }
+    const x0 = gx - R, y0 = gy - R, dist = new Int16Array(n * n).fill(-1), q = new Int32Array(n * n);
+    let head = 0, tail = 0;
+    dist[R * n + R] = 0; q[tail++] = R * n + R;
+    while (head < tail) {
+      const c = q[head++], cx = c % n, cy = (c - cx) / n;
+      for (let k = 0; k < 4; k++) {
+        const ax = cx + (k === 0) - (k === 1), ay = cy + (k === 2) - (k === 3);
+        if (ax < 0 || ay < 0 || ax >= n || ay >= n) continue;
+        const o = ay * n + ax;
+        if (dist[o] >= 0 || !this.open(x0 + ax, y0 + ay)) continue;
+        dist[o] = dist[c] + 1; q[tail++] = o;
+      }
+    }
+    return { at: (cx, cy) => (cx < x0 || cy < y0 || cx >= x0 + n || cy >= y0 + n ? -1 : dist[(cy - y0) * n + cx - x0]) };
+  }
+
+  // Every stretch of land border that drops into water (for the hazard stripes).
+  findEdges() {
+    const out = [];
+    for (const r of HARBOR_LAND) for (const [x, y, dx, dy, len, nx, ny] of [
+      [r.x, r.y, 1, 0, r.w, 0, -1], [r.x, r.y + r.h, 1, 0, r.w, 0, 1], [r.x, r.y, 0, 1, r.h, -1, 0], [r.x + r.w, r.y, 0, 1, r.h, 1, 0],
+    ]) {
+      let from = -1;
+      for (let s = 0; s <= len; s += 1) {
+        const wet = s < len && this.waterAt(x + dx * (s + 0.5) + nx, y + dy * (s + 0.5) + ny);
+        if (wet && from < 0) from = s;
+        if (!wet && from >= 0) { out.push({ x0: x + dx * from, y0: y + dy * from, x1: x + dx * s, y1: y + dy * s, nx, ny, bridge: r.kind === 'bridge' }); from = -1; }
+      }
+    }
+    return out;
+  }
+}
+const makeMap = (d) => (d.harbor ? new HarborMap(d) : new CityMap(d));
+
+// =====================================================================
 // Tuning
 // =====================================================================
 const BASE_MAX = 252;   // ~30% slower cruising speed for city cornering
@@ -245,6 +457,8 @@ const ROADBLOCK_PERIOD = 3;  // seconds per sway cycle
 const COMBO_WINDOW = 3.5;    // seconds to land the next scoring move and keep the combo alive
 const COMBO_STEP = 0.5;      // each move in a chain adds ×0.5 ...
 const COMBO_MAX = 3;         // ... up to ×3
+const WATER_COST = 2;        // armor lost by driving into the harbor
+const SINK_TIME = 0.9;       // seconds between the splash and the respawn
 const EMP_POINTS = 75;      // per moving cop stalled
 const OIL_POINTS = 100;     // per cop spun out (a crash afterwards still pays the wreck bonus)
 const REPAIR_FIRST = 15;    // seconds before the first armor repair can appear
@@ -484,6 +698,7 @@ const Sound = {
     this.tone('square', 70, 30, 0.7, 0.12);
     this.burst(0.8, 'bandpass', 5000, 200, 0.22);
   },
+  splash() { this.burst(0.7, 'lowpass', 2400, 180, 0.6); this.tone('sine', 190, 45, 0.45, 0.3); },
   heat() { this.tone('square', 440, 440, 0.12, 0.1); this.tone('square', 660, 660, 0.16, 0.1, 0.14); },
   denied() { this.tone('square', 160, 120, 0.12, 0.08); },
   whoosh() { this.burst(0.22, 'bandpass', 900, 3600, 0.22); this.tone('sine', 1320, 1760, 0.12, 0.05, 0.04); },
@@ -546,7 +761,7 @@ function rr(x, y, w, h, r) {
 let districtIdx = clamp(parseInt(store.get('neonheat.district', '0'), 10) || 0, 0, DISTRICTS.length - 1);
 let D = DISTRICTS[districtIdx];
 let PAL = D.palette;
-let map = new CityMap(D);
+let map = makeMap(D);
 
 const G = {
   state: 'start', paused: false, time: 0, clock: 0,
@@ -597,6 +812,7 @@ function resetRun() {
   player = makePlayer();
   cops = []; cabs = []; orbs = []; puddles = []; emps = []; skids = []; particles = []; popups = [];
   pads = new Map();
+  harborNav.t = 0; harborNav.chase = harborNav.ahead = null;
   Object.assign(G, {
     time: 0, clock: 0, score: 0, wrecked: 0, wreckScore: 0, driftBonus: 0, driftChain: 0, driftIdle: 0,
     heat: 1, gadget: 'nitro', charges: 2, powerCD: 0, nitroT: 0,
@@ -623,8 +839,8 @@ window.addEventListener('keydown', (e) => {
   } else if (k === 'm' || k === 'M') toggleMute();
   else if (k === 'Enter' || k === 'r' || k === 'R') {
     if (G.state === 'start' && k === 'Enter') startGame();
-    else if (G.state === 'over' && G.overShown) startGame();
-  }
+    else if (G.state === 'over' && G.overShown && e.target !== ui.menu && e.target !== ui.overDistrictBtn) startGame();
+  } else if (k === 'Escape' && G.state === 'over' && G.overShown) goToMenu();
 });
 window.addEventListener('keyup', (e) => {
   const k = e.key;
@@ -660,7 +876,8 @@ const $ = (id) => document.getElementById(id);
 const ui = {
   hud: $('hud'), score: $('score'), drift: $('drift'), combo: $('combo'), stars: $('stars'), armor: $('armor'),
   gadget: $('gadget'), mute: $('muteBtn'), power: $('powerBtn'), banner: $('banner'), flash: $('flash'),
-  start: $('startScreen'), over: $('overScreen'), play: $('playBtn'), restart: $('restartBtn'),
+  start: $('startScreen'), over: $('overScreen'), play: $('playBtn'), restart: $('restartBtn'), menu: $('menuBtn'),
+  overDistrictBtn: $('overDistrictBtn'), overDistrict: $('overDistrict'),
   district: $('districtBtn'), districtName: $('districtName'), bestStart: $('bestStart'),
   finalScore: $('finalScore'), finalWrecked: $('finalWrecked'), finalBest: $('finalBest'),
   newBest: $('newBest'), reason: $('overReason'), hint: $('controlHint'), restartHint: $('restartHint'),
@@ -669,10 +886,10 @@ const hudCache = {};
 
 if (isTouch) {
   ui.hint.textContent = 'Press and hold the left or right side of the screen to steer · tap the big button for your power-up';
-  ui.restartHint.textContent = 'Tap RESTART to go again';
+  ui.restartHint.textContent = 'Tap DISTRICT to pick the map for your next run';
 }
 ui.bestStart.textContent = fmt(G.best);
-ui.districtName.textContent = D.name;
+ui.districtName.textContent = ui.overDistrict.textContent = D.name;
 
 function renderMute() {
   ui.mute.innerHTML = Sound.muted ? MUTE_OFF_SVG : MUTE_ON_SVG;
@@ -685,11 +902,27 @@ ui.mute.addEventListener('click', (e) => { e.stopPropagation(); Sound.init(); to
 
 ui.play.addEventListener('click', () => startGame());
 ui.restart.addEventListener('click', () => startGame());
-ui.district.addEventListener('click', () => {
+ui.menu.addEventListener('click', () => goToMenu());
+function nextDistrict() {
   districtIdx = (districtIdx + 1) % DISTRICTS.length;
   store.set('neonheat.district', districtIdx);
+  ui.districtName.textContent = ui.overDistrict.textContent = DISTRICTS[districtIdx].name;
+}
+ui.district.addEventListener('click', () => { nextDistrict(); setDistrict(districtIdx); });
+// On the game over screen the crash scene keeps playing, so the new map loads on RESTART.
+ui.overDistrictBtn.addEventListener('click', () => { nextDistrict(); ui.overDistrictBtn.blur(); });
+
+function goToMenu() {
+  resetRun();
   setDistrict(districtIdx);
-});
+  player.alive = false;
+  for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
+  G.state = 'start';
+  Sound.update({ speed: 0, nitro: false, active: false, heat: 1, time: 0, siren: 0, drift: 0 });
+  ui.over.classList.add('hidden'); ui.hud.classList.add('hidden'); ui.power.classList.add('hidden');
+  ui.start.classList.remove('hidden');
+  ui.menu.blur();
+}
 ui.power.addEventListener('pointerdown', (e) => {
   e.preventDefault(); e.stopPropagation();
   ui.power.classList.add('pressed');
@@ -701,13 +934,14 @@ ui.power.addEventListener('pointercancel', unpress);
 ui.power.addEventListener('pointerleave', unpress);
 
 function setDistrict(idx) {
-  D = DISTRICTS[idx]; PAL = D.palette; map = new CityMap(D);
+  D = DISTRICTS[idx]; PAL = D.palette; map = makeMap(D); harborNav.chase = null;
   ui.districtName.textContent = D.name;
   cabs = []; cam.x = map.start.x; cam.y = map.start.y;
 }
 
 function startGame() {
   Sound.init();
+  if (D !== DISTRICTS[districtIdx]) setDistrict(districtIdx);
   resetRun();
   Sound.music.level = 1;
   Sound.startMusic();
@@ -901,7 +1135,7 @@ function showGameOver() {
 }
 
 function usePower() {
-  if (!player.alive || G.powerCD > 0) return;
+  if (!player.alive || player.sinkT > 0 || G.powerCD > 0) return;
   if (G.charges <= 0) { Sound.denied(); return; }
   G.charges -= 1;
   G.powerCD = 0.35;
@@ -979,6 +1213,7 @@ function placeStreetOrb(i, j, type) {
 }
 
 function spawnStreetOrb(type) {
+  if (map.harbor) return harborStreetOrb(type);
   const p = player;
   const heading = Math.atan2(p.vy, p.vx);
   // Prefer an intersection 2-3 blocks ahead on the road the player is driving.
@@ -1047,6 +1282,7 @@ function onScreen(x, y, m) {
 // Spawning
 // =====================================================================
 function spawnCop(type) {
+  if (map.harbor) return harborSpawnCop(type);
   const heading = Math.atan2(player.vy, player.vx);
   for (let t = 0; t < 20; t++) {
     // Some cops arrive ahead of or beside the player instead of behind (most of them from heat 3).
@@ -1067,6 +1303,7 @@ function spawnCop(type) {
 }
 
 function spawnRoadblock() {
+  if (map.harbor) return harborRoadblock();
   const p = player;
   if (Math.hypot(p.vx, p.vy) < 120) return false;
   const r = map.roadInfo(p.x, p.y);
@@ -1109,6 +1346,7 @@ function spawnRoadblock() {
 }
 
 function spawnCab(fx, fy, anywhere) {
+  if (map.harbor) return harborSpawnTruck(fx, fy, anywhere);
   for (let t = 0; t < 12; t++) {
     const ang = rand(0, TAU), d = anywhere ? rand(150, 1000) : rand(650, 1100);
     const px = fx + Math.cos(ang) * d, py = fy + Math.sin(ang) * d;
@@ -1132,6 +1370,211 @@ function spawnCab(fx, fy, anywhere) {
     return true;
   }
   return false;
+}
+
+// =====================================================================
+// Harbor gameplay: water, police routing, trucks and spawning
+// =====================================================================
+const harborNav = { t: 0, chase: null, ahead: null };
+const carNear = (x, y, r) => cops.some((c) => Math.hypot(c.x - x, c.y - y) < r) || cabs.some((c) => Math.hypot(c.x - x, c.y - y) < r + (c.half || 0));
+
+function splash(x, y) {
+  for (let i = 0; i < 26; i++) {
+    const a = rand(0, TAU), s = rand(40, 230);
+    addParticle({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.4, 1), max: 1, size: rand(1.5, 4), color: Math.random() < 0.5 ? '#7ff6ff' : '#1fb8c9', glow: true, drag: 3 });
+  }
+  for (const g of [150, 80]) addParticle({ x, y, vx: 0, vy: 0, life: 0.9, max: 0.9, size: 6, color: '#3fe9ff', glow: true, ring: true, drag: 0, grow: g });
+  if (onScreen(x, y, 150)) Sound.splash();
+}
+
+// Player drove into the water: 2 armor, or the run if that is all that's left.
+function playerSplash() {
+  const p = player;
+  splash(p.x, p.y);
+  G.nitroT = 0; G.driftChain = 0;
+  p.vx = p.vy = 0;
+  if (p.armor <= WATER_COST) { p.armor = 0; p.sunk = true; gameOver('SUNK IN THE HARBOR'); return; }
+  p.armor -= WATER_COST;
+  p.sinkT = SINK_TIME;
+  p.respawn = map.safeSpot(p.x, p.y, carNear);
+  shake(10); flash('hit'); vibrate(80);
+  popup(0, 0, 'SPLASH!  -' + WATER_COST + ' ARMOR', '#3fe9ff');
+}
+function playerRespawn() {
+  const p = player, s = map.safeSpot(p.respawn.x, p.respawn.y, carNear);
+  Object.assign(p, { x: s.x, y: s.y, a: s.a, vx: Math.cos(s.a) * 120, vy: Math.sin(s.a) * 120, sinkT: 0, steer: 0, steerHold: 0, slip: 0, drifting: false, wheels: null, wall: null, bumpT: 0, invuln: 2.5 });
+  for (const c of cops) c.hitCD = Math.max(c.hitCD, 1.6); // anyone waiting on the dock peels off first
+}
+
+function copSplash(c) {
+  splash(c.x, c.y);
+  const wasWreck = c.wrecked;
+  c.wrecked = true; c.wreckT = 0;
+  if (wasWreck || G.state !== 'play' || Math.hypot(c.x - player.x, c.y - player.y) > 700) return;
+  G.wrecked += 1; G.clock += 3;
+  award(c.type === 'swat' ? 500 : 250, 'SPLASHDOWN', '#3fe9ff');
+  if (Math.random() < 0.6) { const s = map.safeSpot(c.x, c.y); orbs.push({ x: s.x, y: s.y, type: randomOrbType(), life: 14, t: 0 }); }
+}
+
+function harborTick(dt) {
+  const p = player;
+  if (p.sinkT > 0) { p.sinkT -= dt; if (p.sinkT <= 0) playerRespawn(); }
+  else if (p.alive && map.waterAt(p.x, p.y)) playerSplash();
+  for (const c of cops) if (!c.static && c.wreckT >= 0 && !(c.wrecked && c.wreckT <= 0) && map.waterAt(c.x, c.y)) copSplash(c);
+  for (const c of cabs) if (c.knocked && c.knockT < 90 && map.waterAt(c.x, c.y)) { splash(c.x, c.y); c.knockT = 99; }
+  harborNav.t -= dt;
+  if (harborNav.t <= 0 || !harborNav.chase) {
+    harborNav.t = 0.25;
+    const at = p.sinkT > 0 ? p.respawn : p;
+    harborNav.chase = map.field(at.x, at.y);
+    harborNav.ahead = p.sinkT > 0 ? harborNav.chase : map.field(p.x + p.vx * 1.5, p.y + p.vy * 1.5);
+  }
+}
+
+// Far away, police follow the docks and bridges. Within 260 units and with a clear run they
+// stare at the player and forget about the edge: that is the opening to bait them off a pier.
+function harborCopAngle(c) {
+  const p = player, at = p.sinkT > 0 ? p.respawn : p;
+  const dist = Math.hypot(at.x - c.x, at.y - c.y);
+  c.tDist = dist;
+  c.blind = p.alive && !(p.sinkT > 0) && dist < 260 && map.clearLine(c.x, c.y, p.x, p.y);
+  if (c.blind) c.lockT = G.time;
+  if (c.blind) return Math.atan2(p.y + p.vy * 0.45 - c.y, p.x + p.vx * 0.45 - c.x);
+  if (c.aim && G.time < c.aimT) return Math.atan2(c.aim.y - c.y, c.aim.x - c.x);
+  const field = c.role !== 'chase' && dist > 300 ? harborNav.ahead : harborNav.chase;
+  let cx = Math.floor(c.x / NAV), cy = Math.floor(c.y / NAV), d = field ? field.at(cx, cy) : -1;
+  if (field && d < 0) { // clipping an edge: step back onto the nearest open cell
+    let best = 99;
+    for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) {
+      const v = field.at(cx + a, cy + b), m = a * a + b * b;
+      if (v >= 0 && m < best) { best = m; d = v; c.aim = { x: (cx + a + 0.5) * NAV, y: (cy + b + 0.5) * NAV }; }
+    }
+    if (d < 0) { c.lost = (c.lost || 0) + 1; return c.a; }
+    c.aimT = G.time + 0.1;
+    return Math.atan2(c.aim.y - c.y, c.aim.x - c.x);
+  }
+  if (!field) return c.a;
+  c.lost = 0;
+  if (d === 0) return Math.atan2(at.y - c.y, at.x - c.x);
+  let aim = null;
+  for (let k = 0; k < 9 && d > 0; k++) {
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) if (field.at(cx + a, cy + b) === d - 1) { cx += a; cy += b; d--; break; }
+    const x = (cx + 0.5) * NAV, y = (cy + 0.5) * NAV;
+    if (aim && !map.clearLine(c.x, c.y, x, y)) break;
+    aim = { x, y };
+  }
+  c.aim = aim; c.aimT = G.time + 0.1;
+  return Math.atan2(aim.y - c.y, aim.x - c.x);
+}
+// Slow down for water ahead (unless locked on), and hold back while the player is in the water.
+function harborCopPace(c) {
+  if (player.sinkT > 0) return 0.35;
+  return !c.blind && map.waterAt(c.x + c.vx * 0.32, c.y + c.vy * 0.32) ? 0.4 : 1;
+}
+
+// Police that aren't locked on don't creep off a dock on their own: at low speed they stop at
+// the lip. A charge at the player, an oil spin or a shove still sends them in.
+function harborCurb(c, px, py) {
+  if (G.time - (c.lockT == null ? -9 : c.lockT) < 0.8 || Math.hypot(c.vx, c.vy) > 170) return;
+  if (!map.waterAt(c.x, c.y) || map.waterAt(px, py)) return;
+  if (!map.waterAt(c.x, py)) { c.y = py; c.vy = 0; }
+  else if (!map.waterAt(px, c.y)) { c.x = px; c.vx = 0; }
+  else { c.x = px; c.y = py; c.vx = c.vy = 0; }
+}
+
+// A random roomy spot at distance d0..d1 from the player, optionally in front of them.
+function harborSpot(d0, d1, spread, hidden) {
+  const p = player, heading = Math.atan2(p.vy, p.vx);
+  for (let t = 0; t < 30; t++) {
+    const ang = t < 20 && spread ? heading + rand(-spread, spread) : rand(0, TAU), d = rand(d0, d1);
+    const cx = Math.floor((p.x + Math.cos(ang) * d) / NAV), cy = Math.floor((p.y + Math.sin(ang) * d) / NAV);
+    const x = (cx + 0.5) * NAV, y = (cy + 0.5) * NAV;
+    if (!map.roomy(cx, cy) || (hidden && onScreen(x, y, 60)) || carNear(x, y, 60)) continue;
+    if (harborNav.chase && harborNav.chase.at(cx, cy) < 0) continue; // must be reachable
+    return { x, y, cx, cy };
+  }
+  return null;
+}
+function harborSpawnCop(type) {
+  const s = harborSpot(620, 1000, Math.random() < (G.heat >= 3 ? 0.65 : 0.4) ? 1.2 : 0, true);
+  if (!s) return false;
+  const c = makeCop(s.x, s.y, 0, type);
+  c.role = ROLE_CYCLE[G.copCount++ % ROLE_CYCLE.length];
+  c.a = harborCopAngle(c);
+  c.vx = Math.cos(c.a) * 120; c.vy = Math.sin(c.a) * 120;
+  cops.push(c);
+  return true;
+}
+function harborStreetOrb(type) {
+  const s = harborSpot(320, 760, 1.1, false);
+  if (!s || orbs.some((o) => Math.hypot(o.x - s.x, o.y - s.y) < 60) || map.padsIn(s.x - 60, s.y - 60, s.x + 60, s.y + 60).length) return false;
+  type = type || randomOrbType();
+  orbs.push({ x: s.x, y: s.y, type, life: 30, t: 0, street: true, repair: type === 'repair' });
+  sparks(s.x, s.y, 10, '#ffffff', 120);
+  return true;
+}
+// Roadblocks close off a pier (never the bridge itself) or a quay road ahead of the player.
+function harborRoadblock() {
+  const p = player, sp = Math.hypot(p.vx, p.vy);
+  if (sp < 120 || p.sinkT > 0) return false;
+  const vertical = Math.abs(p.vy) > Math.abs(p.vx), spots = [];
+  if (Math.max(Math.abs(p.vx), Math.abs(p.vy)) / sp < 0.85) return false;
+  const i = Math.floor(p.x / TW), j = Math.floor(p.y / TH);
+  if (vertical) {
+    const lane = PIER_X.find((c) => Math.abs(mod(p.x, TW) - c) < 75);
+    if (!lane) return false;
+    for (let k = -1; k <= 1; k++) for (const v of [1040, 1590]) spots.push({ x: i * TW + lane, y: (j + k) * TH + v, w: 140 });
+  } else {
+    const lane = QUAY_Y.find((c) => Math.abs(mod(p.y, TH) - c) < 65);
+    if (!lane) return false;
+    for (let k = -1; k <= 1; k++) for (const u of [520, 860, 1320, 1700]) spots.push({ x: (i + k) * TW + u, y: j * TH + lane, w: 130 });
+  }
+  for (const s of spots) {
+    const ahead = vertical ? (s.y - p.y) * Math.sign(p.vy) : (s.x - p.x) * Math.sign(p.vx);
+    if (ahead < 380 || ahead > 1100 || onScreen(s.x, s.y, 40) || carNear(s.x, s.y, 120)) continue;
+    const side = Math.random() < 0.5 ? -1 : 1, phase = rand(0, TAU);
+    for (let k = 0; k < 3; k++) {
+      const off = side * (s.w / 2 - 15 - k * 29);
+      const x = vertical ? s.x + off : s.x, y = vertical ? s.y : s.y + off;
+      const c = makeCop(x, y, vertical ? (k % 2 ? 0 : Math.PI) : (k % 2 ? Math.PI / 2 : -Math.PI / 2), 'block');
+      c.sway = { bx: x, by: y, ax: vertical ? -side : 0, ay: vertical ? 0 : -side, t: phase };
+      cops.push(c);
+    }
+    return true;
+  }
+  return false;
+}
+// Cargo trucks and vans crawl along the quay roads, which run unbroken across the canals.
+function harborSpawnTruck(fx, fy, anywhere) {
+  for (let t = 0; t < 12; t++) {
+    const d = anywhere ? rand(150, 1000) : rand(650, 1100), ang = rand(0, TAU);
+    const x = fx + Math.cos(ang) * d, v = QUAY_Y[Math.random() < 0.5 ? 0 : 1], east = Math.random() < 0.5;
+    const y = Math.round((fy + Math.sin(ang) * d - v) / TH) * TH + v + (east ? 30 : -30);
+    if (Math.abs(y - fy) > 1150 || (!anywhere && onScreen(x, y, 60)) || carNear(x, y, 110)) continue;
+    if (player && player.alive && Math.hypot(x - player.x, y - player.y) < 200) continue;
+    const van = Math.random() < 0.4, neon = PAL.neon;
+    const c = makeCab(x, y, east ? 0 : Math.PI);
+    Object.assign(c, { truck: true, van, speed: east ? 95 : 82, len: van ? 40 : 66, wid: van ? 20 : 24, r: van ? 10 : 12, mass: van ? 2 : 4, color: neon[Math.floor(Math.random() * neon.length)], nmMin: 190 });
+    c.half = c.len / 2 - c.r;
+    c.vx = Math.cos(c.a) * c.speed; c.vy = 0;
+    cabs.push(c);
+    return true;
+  }
+  return false;
+}
+// Nearest point on a long vehicle's spine, as an offset from its centre (cars: zero).
+function spine(c, x, y) {
+  if (!c.half) return { x: 0, y: 0 };
+  const fx = Math.cos(c.a), fy = Math.sin(c.a), s = clamp((x - c.x) * fx + (y - c.y) * fy, -c.half, c.half);
+  return { x: fx * s, y: fy * s };
+}
+function resolveTraffic(a, c) {
+  if (!c.half) return resolvePair(a, c);
+  const o = spine(c, a.x, a.y);
+  c.x += o.x; c.y += o.y;
+  const res = resolvePair(a, c);
+  c.x -= o.x; c.y -= o.y;
+  return res;
 }
 
 // =====================================================================
@@ -1219,6 +1662,7 @@ function updatePlayer(dt) {
     if (Math.random() < 0.5) addParticle({ x: p.x + rand(-6, 6), y: p.y + rand(-6, 6), vx: rand(-15, 15), vy: rand(-40, -10), life: 1.5, max: 1.5, size: rand(5, 10), color: 'rgba(50,50,65,0.5)', glow: false, drag: 0.5, grow: 12 });
     return;
   }
+  if (p.sinkT > 0) return; // in the water: harborTick brings the car back
   const input = steerInput();
   p.steer += (input - p.steer) * Math.min(1, dt * 14);
   p.bumpT = Math.max(0, (p.bumpT || 0) - dt);
@@ -1263,7 +1707,13 @@ function updatePlayer(dt) {
     const off = angDiff(p.a, axis);
     if (Math.abs(off) < ASSIST_ANGLE) {
       p.a += off * Math.min(1, dt * 8);
-      const rd = map.roadInfo(p.x, p.y);
+      const co = map.harbor && map.corridor(p.x, p.y);
+      if (co) {
+        const push = co.along < 26 ? 26 - co.along : co.width - co.along < 26 ? co.width - co.along - 26 : 0;
+        const lined = co.vertical === Math.abs(Math.sin(p.a)) > 0.7;
+        if (push && lined) { if (co.vertical) p.x += push * Math.min(1, dt * 4); else p.y += push * Math.min(1, dt * 4); }
+      }
+      const rd = map.harbor ? { park: true } : map.roadInfo(p.x, p.y);
       if (!rd.park && rd.inV !== rd.inH) {
         const margin = p.r + 8;
         const along = rd.inV ? rd.lx : rd.ly, width = rd.inV ? map.aw : map.sw;
@@ -1341,6 +1791,7 @@ function separate(c, desired) {
 }
 
 function copDesiredAngle(c) {
+  if (map.harbor) return harborCopAngle(c);
   const t = copTarget(c);
   const tx = t.x, ty = t.y;
   const dx = tx - c.x, dy = ty - c.y;
@@ -1415,6 +1866,7 @@ function updateCop(c, dt) {
     let desired = copDesiredAngle(c);
     if (c.reverseT > 0) {
       c.reverseT -= dt;
+      if (map.harbor && map.waterAt(c.x - fx * 34, c.y - fy * 34)) c.reverseT = 0; // don't back off the dock
       const diff = angDiff(c.a, desired);
       c.a -= clamp(diff * 3, -2, 2) * dt;
       vf += (-160 - vf) * Math.min(1, dt * 3);
@@ -1433,7 +1885,7 @@ function updateCop(c, dt) {
       // Interceptors/flankers that reach their spot ease off and wait.
       const arrive = c.role !== 'chase' && c.tDist < 70 ? 0.3 : 1;
       const peel = c.hitCD > 0.8 ? 0.5 : 1;
-      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * catchUp * arrive * peel * (G.state === 'over' ? 0.5 : 1);
+      const target = c.maxSpeed * (ad > 1.2 ? 0.45 : ad > 0.6 ? 0.72 : 1) * catchUp * arrive * peel * (map.harbor ? harborCopPace(c) : 1) * (G.state === 'over' ? 0.5 : 1);
       if (vf < target) vf += (c.type === 'swat' ? 330 : 420) * dt;
       else vf -= 900 * dt;
       vf = Math.max(vf, -60);
@@ -1441,7 +1893,9 @@ function updateCop(c, dt) {
     vl *= Math.exp(-8 * dt);
   }
   c.vx = fx * vf + rx * vl; c.vy = fy * vf + ry * vl;
+  const px = c.x, py = c.y;
   c.x += c.vx * dt; c.y += c.vy * dt;
+  if (map.harbor && c.spin <= 0) harborCurb(c, px, py);
 
   const hit = collideWalls(c, 0.2);
   if (hit && hit.impact > 0) {
@@ -1521,13 +1975,15 @@ function update(dt) {
   updatePlayer(dt);
   for (const c of cops) updateCop(c, dt);
   for (const c of cabs) updateCab(c, dt);
+  if (map.harbor) harborTick(dt);
 
   const p = player;
+  const onRoad = p.alive && !(p.sinkT > 0); // nothing can touch the player while in the water
   const pfx = Math.cos(p.a), pfy = Math.sin(p.a);
   const nitro = G.nitroT > 0;
 
   // Player vs cops
-  if (p.alive) {
+  if (onRoad) {
     for (const c of cops) {
       if (c.wrecked) continue;
       const min = p.r + c.r;
@@ -1565,13 +2021,14 @@ function update(dt) {
   }
 
   // Player vs cabs
-  if (p.alive) {
+  if (onRoad) {
     for (const c of cabs) {
       const min = p.r + c.r;
-      const dx = c.x - p.x, dy = c.y - p.y;
+      const sp = spine(c, p.x, p.y);
+      const dx = c.x + sp.x - p.x, dy = c.y + sp.y - p.y;
       if (dx * dx + dy * dy >= min * min) continue;
       const cfx = Math.cos(c.a), cfy = Math.sin(c.a);
-      const res = resolvePair(p, c);
+      const res = resolveTraffic(p, c);
       if (!res) continue;
       if (nitro) {
         c.vx += res.nx * 300; c.vy += res.ny * 300;
@@ -1609,23 +2066,24 @@ function update(dt) {
   for (const c of cops) {
     if (c.wrecked) continue;
     for (const k of cabs) {
-      const res = resolvePair(c, k);
+      const res = resolveTraffic(c, k);
       if (res && !k.knocked && res.rv > 50) knockCab(k);
     }
   }
 
   // Near misses: a vehicle passes within a few units at real closing speed without touching.
-  if (p.alive && G.state === 'play') {
+  if (onRoad && G.state === 'play') {
     const ps = Math.hypot(p.vx, p.vy);
     const check = (c, kind) => {
-      const gap = Math.hypot(c.x - p.x, c.y - p.y) - p.r - c.r;
+      const sp = spine(c, p.x, p.y);
+      const gap = Math.hypot(c.x + sp.x - p.x, c.y + sp.y - p.y) - p.r - c.r;
       if (gap < NEAR_MISS_GAP && ps > 150) {
         if (!c.nm) c.nm = { touched: false, rel: 0 };
         if (gap < 2 || nitro) c.nm.touched = true; // ramming through isn't a miss
         c.nm.rel = Math.max(c.nm.rel, Math.hypot(p.vx - c.vx, p.vy - c.vy));
       } else if (c.nm && gap > NEAR_MISS_GAP + 14) {
         const nm = c.nm; c.nm = null;
-        if (!nm.touched && nm.rel > NEAR_MISS_SPEED && !c.nmDone && !c.wrecked && !c.knocked) {
+        if (!nm.touched && nm.rel > (c.nmMin || NEAR_MISS_SPEED) && !c.nmDone && !c.wrecked && !c.knocked) {
           c.nmDone = true; // each vehicle pays once
           award(NEAR_MISS_POINTS[kind], 'NEAR MISS', '#ffe14d', 'bonus');
           Sound.whoosh();
@@ -1661,7 +2119,7 @@ function update(dt) {
   // Orbs & pads
   for (const o of orbs) {
     o.life -= dt; o.t += dt;
-    if (p.alive && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
+    if (onRoad && Math.hypot(o.x - p.x, o.y - p.y) < 30) { applyOrb(o.type); o.life = 0; sparks(o.x, o.y, 14, ORB_COLORS[o.type], 180); }
   }
   orbs = orbs.filter((o) => o.life > 0 && (!o.street || Math.hypot(o.x - p.x, o.y - p.y) < 1500));
   if (playing) {
@@ -1685,7 +2143,16 @@ function update(dt) {
       } else G.repairT = 2;
     }
   }
-  if (p.alive) {
+  if (map.harbor) {
+    for (const q of onRoad ? map.padsIn(p.x - 34, p.y - 34, p.x + 34, p.y + 34) : []) {
+      const st = padState(q.i, q.j);
+      if (G.time < st.next || Math.hypot(q.x - p.x, q.y - p.y) >= 34) continue;
+      const type = padType(q.i, q.j, st);
+      applyOrb(type);
+      sparks(q.x, q.y, 16, ORB_COLORS[type], 200);
+      st.next = G.time + 18; st.cycle += 1;
+    }
+  } else if (p.alive) {
     const ii = Math.round((p.x - map.aw / 2) / map.PX), jj = Math.round((p.y - map.sw / 2) / map.PY);
     if (map.isPad(ii, jj)) {
       const pos = map.padPos(ii, jj);
@@ -1721,6 +2188,7 @@ function update(dt) {
     const d = Math.hypot(c.x - p.x, c.y - p.y);
     if (c.wrecked) return c.wreckT > 0;
     if (c.static) return d < 1600;
+    if (map.harbor && (d > 1450 || c.lost > 240)) return false; // out of reach: free the slot for a fresh unit
     return d < 2100;
   });
   cabs = cabs.filter((c) => Math.hypot(c.x - p.x, c.y - p.y) < 1600 && c.knockT < 7);
@@ -1877,21 +2345,259 @@ function drawCity(v, time) {
   for (let i = i0; i <= i1 + 1; i++) {
     for (let j = j0; j <= j1 + 1; j++) {
       if (!map.isPad(i, j)) continue;
-      const pos = map.padPos(i, j);
-      const st = pads.get(i + ',' + j);
-      const ready = G.state === 'start' || !st || G.time >= st.next;
-      const pulse = 0.5 + 0.5 * Math.sin(time * 4 + i + j);
-      ctx.strokeStyle = PAL.pad;
-      ctx.globalAlpha = ready ? 0.35 + pulse * 0.3 : 0.15;
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.arc(pos.x, pos.y, 26, 0, TAU); ctx.stroke();
-      ctx.setLineDash([5, 6]); ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(pos.x, pos.y, 34, time * 0.8, time * 0.8 + TAU); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
-      if (ready) drawOrb(pos.x, pos.y, padType(i, j, st || { cycle: 0 }), time);
+      drawPad(map.padPos(i, j), i, j, time);
     }
   }
+}
+
+function drawPad(pos, i, j, time) {
+  const st = pads.get(i + ',' + j);
+  const ready = G.state === 'start' || !st || G.time >= st.next;
+  const pulse = 0.5 + 0.5 * Math.sin(time * 4 + i + j);
+  ctx.strokeStyle = PAL.pad;
+  ctx.globalAlpha = ready ? 0.35 + pulse * 0.3 : 0.15;
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 26, 0, TAU); ctx.stroke();
+  ctx.setLineDash([5, 6]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(pos.x, pos.y, 34, time * 0.8, time * 0.8 + TAU); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  if (ready) drawOrb(pos.x, pos.y, padType(i, j, st || { cycle: 0 }), time);
+}
+
+// ---- Harbor rendering ------------------------------------------------
+function eachTile(v, m, fn) {
+  for (let i = Math.floor((v.l - m) / TW); i <= Math.floor((v.r + m) / TW); i++)
+    for (let j = Math.floor((v.t - m) / TH); j <= Math.floor((v.b + m) / TH); j++) fn(i * TW, j * TH, i, j);
+}
+const inView = (v, x, y, w, h, m = 0) => x < v.r + m && x + w > v.l - m && y < v.b + m && y + h > v.t - m;
+
+function drawWater(v, time) {
+  ctx.fillStyle = PAL.water;
+  ctx.fillRect(v.l, v.t, v.r - v.l, v.b - v.t);
+  // Slow swell lines, then short drifting glints.
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = PAL.ripple; ctx.lineWidth = 2; ctx.globalAlpha = 0.16;
+  ctx.beginPath();
+  for (let y = Math.floor(v.t / 46) * 46; y < v.b + 20; y += 46) {
+    for (let x = Math.floor(v.l / 26) * 26, first = true; x < v.r + 26; x += 26) {
+      const yy = y + Math.sin(x * 0.021 + time * 0.9 + y) * 7 + Math.sin(x * 0.047 - time * 1.3) * 3;
+      if (first) { ctx.moveTo(x, yy); first = false; } else ctx.lineTo(x, yy);
+    }
+  }
+  ctx.stroke();
+  ctx.lineWidth = 1.6; ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  for (let i = Math.floor(v.l / 86); i * 86 < v.r; i++) for (let j = Math.floor(v.t / 64); j * 64 < v.b; j++) {
+    const h = hash2(i, j, 5), life = Math.sin(time * (0.7 + h * 0.6) + h * 40);
+    if (life < 0.15) continue;
+    const x = i * 86 + h * 60 + Math.sin(time * 0.4 + h * 9) * 8, y = j * 64 + hash2(i, j, 6) * 44, w = 7 + life * 13;
+    ctx.moveTo(x - w, y); ctx.quadraticCurveTo(x - w / 2, y - 4, x, y); ctx.quadraticCurveTo(x + w / 2, y + 4, x + w, y);
+  }
+  ctx.stroke();
+  ctx.globalAlpha = 1; ctx.lineCap = 'butt';
+}
+
+function drawShip(x, y, s, time) {
+  const bob = Math.sin(time * 0.8 + x) * 2, long = s.w > s.h, L = long ? s.w : s.h, B = long ? s.h : s.w;
+  ctx.save();
+  ctx.translate(x + s.w / 2, y + s.h / 2 + bob);
+  if (!long) ctx.rotate(-Math.PI / 2);
+  ctx.beginPath();
+  ctx.moveTo(-L / 2, -B / 2 + 6); ctx.lineTo(L / 2 - 50, -B / 2); ctx.quadraticCurveTo(L / 2 - 8, -B / 4, L / 2, 0);
+  ctx.quadraticCurveTo(L / 2 - 8, B / 4, L / 2 - 50, B / 2); ctx.lineTo(-L / 2, B / 2 - 6); ctx.closePath();
+  ctx.fillStyle = '#050d12'; ctx.fill();
+  ctx.strokeStyle = s.color;
+  ctx.globalAlpha = 0.22; ctx.lineWidth = 8; ctx.stroke();
+  ctx.globalAlpha = 0.85; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.globalAlpha = 0.5; ctx.lineWidth = 1;
+  ctx.strokeRect(-L / 2 + 10, -B / 2 + 14, 32, B - 28);
+  for (let k = -L / 2 + 54; k < L / 2 - 70; k += 34) for (let q = 0; q < 2; q++) ctx.strokeRect(k, -B / 2 + 12 + q * (B - 24) / 2, 30, (B - 24) / 2 - 3);
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
+function strokeSegs(segs, ox, oy, off) {
+  ctx.beginPath();
+  for (const e of segs) { ctx.moveTo(ox + e.x0 - e.nx * off, oy + e.y0 - e.ny * off); ctx.lineTo(ox + e.x1 - e.nx * off, oy + e.y1 - e.ny * off); }
+  ctx.stroke();
+}
+
+// Roof-offset box shared by containers, sheds and crane feet.
+function drawContainer(b) {
+  const h = b.height, ox = (b.x + b.w / 2 - cam.x) * h, oy = (b.y + b.h / 2 - cam.y) * h;
+  const x = b.x, y = b.y, x1 = x + b.w, y1 = y + b.h;
+  ctx.fillStyle = PAL.wall;
+  ctx.beginPath();
+  for (const [ax, ay, bx, by] of [[x, y, x1, y], [x1, y, x1, y1], [x1, y1, x, y1], [x, y1, x, y]]) {
+    ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.lineTo(bx + ox, by + oy); ctx.lineTo(ax + ox, ay + oy); ctx.closePath();
+  }
+  ctx.fill();
+  ctx.strokeStyle = b.color; ctx.globalAlpha = 0.3; ctx.lineWidth = 1; ctx.stroke();
+  // Two containers side by side; sheds and crane feet are a single box.
+  const lanes = b.kind === 'container' ? 2 : 1, bh = b.h / lanes;
+  for (let k = 0; k < lanes; k++) {
+    const rx = x + ox, ry = y + oy + k * bh, rh = bh - (lanes > 1 ? 1.5 : 0);
+    ctx.globalAlpha = 1; ctx.fillStyle = PAL.building; ctx.fillRect(rx, ry, b.w, rh);
+    ctx.strokeStyle = k ? b.color2 : b.color;
+    ctx.globalAlpha = 0.2; ctx.lineWidth = 6; ctx.strokeRect(rx, ry, b.w, rh);
+    ctx.globalAlpha = 1; ctx.lineWidth = 1.5; ctx.strokeRect(rx, ry, b.w, rh);
+    ctx.globalAlpha = 0.28; ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (b.kind === 'container') for (let q = rx + 9; q < rx + b.w - 4; q += 9) { ctx.moveTo(q, ry + 4); ctx.lineTo(q, ry + rh - 4); }
+    else if (b.kind === 'shed') { ctx.moveTo(rx + b.w / 2, ry); ctx.lineTo(rx + b.w / 2, ry + rh); for (let q = ry + 20; q < ry + rh; q += 20) { ctx.moveTo(rx + 6, q); ctx.lineTo(rx + b.w - 6, q); } }
+    else { ctx.moveTo(rx, ry); ctx.lineTo(rx + b.w, ry + rh); ctx.moveTo(rx + b.w, ry); ctx.lineTo(rx, ry + rh); }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTank(b) {
+  const x = b.cx + (b.cx - cam.x) * b.height, y = b.cy + (b.cy - cam.y) * b.height;
+  ctx.fillStyle = PAL.wall; ctx.beginPath(); ctx.arc(b.cx, b.cy, b.cr, 0, TAU); ctx.fill();
+  ctx.fillStyle = PAL.building; ctx.beginPath(); ctx.arc(x, y, b.cr, 0, TAU); ctx.fill();
+  ctx.strokeStyle = b.color;
+  ctx.globalAlpha = 0.2; ctx.lineWidth = 7; ctx.stroke();
+  ctx.globalAlpha = 1; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.globalAlpha = 0.35; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(x, y, b.cr * 0.62, 0, TAU); ctx.moveTo(x - b.cr, y); ctx.lineTo(x + b.cr, y); ctx.stroke();
+  ctx.globalAlpha = 1;
+}
+
+function drawHarbor(v, time) {
+  drawWater(v, time);
+  eachTile(v, 60, (ox, oy) => { for (const s of HARBOR_SHIPS) if (inView(v, ox + s.x, oy + s.y, s.w, s.h, 20)) drawShip(ox + s.x, oy + s.y, s, time); });
+  const edges = map.edges.filter((e) => !e.bridge), rails = map.edges.filter((e) => e.bridge);
+
+  eachTile(v, 20, (ox, oy) => {
+    // Submerged dock wall, then the deck
+    ctx.fillStyle = '#010709'; ctx.globalAlpha = 0.75;
+    for (const r of HARBOR_LAND) if (inView(v, ox + r.x, oy + r.y, r.w, r.h, 20)) ctx.fillRect(ox + r.x - 3, oy + r.y + 4, r.w + 6, r.h + (r.kind === 'bridge' ? 3 : 8));
+    ctx.globalAlpha = 1;
+  });
+  eachTile(v, 20, (ox, oy, i, j) => {
+    for (const r of HARBOR_LAND) {
+      if (!inView(v, ox + r.x, oy + r.y, r.w, r.h)) continue;
+      ctx.fillStyle = r.kind === 'bridge' || r.kind === 'ramp' ? PAL.deck : r.kind === 'pier' ? PAL.pier : PAL.road;
+      ctx.fillRect(ox + r.x, oy + r.y, r.w, r.h);
+    }
+    // Concrete slab joints
+    ctx.strokeStyle = PAL.ripple; ctx.globalAlpha = 0.06; ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = 100; x < CANAL_X; x += 100) if (ox + x > v.l && ox + x < v.r) { ctx.moveTo(ox + x, oy); ctx.lineTo(ox + x, oy + YARD_H); }
+    for (let y = 100; y < YARD_H; y += 100) if (oy + y > v.t && oy + y < v.b) { ctx.moveTo(ox, oy + y); ctx.lineTo(ox + CANAL_X, oy + y); }
+    ctx.stroke();
+    // Planking on piers
+    ctx.globalAlpha = 0.1;
+    ctx.beginPath();
+    for (const r of HARBOR_LAND) if (r.kind === 'pier' && inView(v, ox + r.x, oy + r.y, r.w, r.h)) for (let y = 14; y < r.h; y += 14) { ctx.moveTo(ox + r.x, oy + r.y + y); ctx.lineTo(ox + r.x + r.w, oy + r.y + y); }
+    ctx.stroke();
+
+    // Lane paint: quay roads, pier approaches and the through lanes that lead to them
+    ctx.globalAlpha = 1; ctx.strokeStyle = PAL.lane; ctx.lineWidth = 2; ctx.setLineDash([24, 20]);
+    ctx.beginPath();
+    for (const y of QUAY_Y) { ctx.moveTo(ox, oy + y); ctx.lineTo(ox + TW, oy + y); }
+    for (const x of PIER_X) { ctx.moveTo(ox + x, oy + 150); ctx.lineTo(ox + x, oy + 750); ctx.moveTo(ox + x, oy + 920); ctx.lineTo(ox + x, oy + 1225); ctx.moveTo(ox + x, oy + 1395); ctx.lineTo(ox + x, oy + 1700); }
+    ctx.stroke(); ctx.setLineDash([]);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = PAL.lane;
+    ctx.font = 'bold 26px "Avenir Next", "Segoe UI", sans-serif'; ctx.globalAlpha = 0.4;
+    PIER_X.forEach((x, k) => { const n = 1 + mod(i * 4 + j * 3 + k, 9); ctx.fillText('PIER ' + n, ox + x, oy + 965); ctx.fillText('PIER ' + n, ox + x, oy + 1655); });
+    ctx.globalAlpha = 1;
+
+    // Drift plaza rings
+    const pz = map.solids(i, j).plaza;
+    if (pz && inView(v, pz.x0, pz.y - 280, pz.x1 - pz.x0, 560)) {
+      ctx.strokeStyle = PAL.curb; ctx.globalAlpha = 0.28; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(pz.x, pz.y, 130, 0, TAU); ctx.moveTo(pz.x + 62, pz.y); ctx.arc(pz.x, pz.y, 62, 0, TAU); ctx.stroke();
+      ctx.setLineDash([16, 14]); ctx.globalAlpha = 0.2;
+      ctx.strokeRect(pz.x0 + 14, pz.y - 285, pz.x1 - pz.x0 - 28, 570); ctx.setLineDash([]);
+      ctx.fillStyle = PAL.curb; ctx.globalAlpha = 0.3; ctx.fillText('YARD ' + (1 + mod(i * 5 + j * 7, 24)), pz.x, pz.y);
+      ctx.globalAlpha = 1;
+    }
+    // Hazard stripes and glowing lip wherever the deck drops into the water
+    ctx.strokeStyle = '#0b0a04'; ctx.lineWidth = 9; strokeSegs(edges, ox, oy, 5);
+    ctx.strokeStyle = PAL.hazard; ctx.globalAlpha = 0.8; ctx.lineWidth = 7; ctx.setLineDash([11, 11]); strokeSegs(edges, ox, oy, 5); ctx.setLineDash([]);
+    ctx.strokeStyle = PAL.curb; ctx.globalAlpha = 0.22; ctx.lineWidth = 8; strokeSegs(map.edges, ox, oy, 0);
+    ctx.globalAlpha = 0.95; ctx.lineWidth = 1.5; strokeSegs(map.edges, ox, oy, 0);
+    ctx.globalAlpha = 1;
+    // Drawbridges: steel ribs, centre seam, rails and warning beacons
+    for (const r of HARBOR_LAND) {
+      if (r.kind === 'pier' || r.kind === 'yard' || !inView(v, ox + r.x, oy + r.y, r.w, r.h, 20)) continue;
+      const x = ox + r.x, y = oy + r.y, vert = r.dir === 'v';
+      ctx.strokeStyle = PAL.hazard; ctx.globalAlpha = 0.22; ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      if (vert) for (let q = 10; q < r.h; q += 12) { ctx.moveTo(x + 5, y + q); ctx.lineTo(x + r.w - 5, y + q); }
+      else for (let q = 10; q < r.w; q += 12) { ctx.moveTo(x + q, y + 5); ctx.lineTo(x + q, y + r.h - 5); }
+      ctx.stroke();
+      if (r.kind === 'ramp') { ctx.globalAlpha = 1; continue; }
+      ctx.globalAlpha = 0.9; ctx.lineWidth = 3;
+      ctx.beginPath();
+      if (vert) { ctx.moveTo(x, y + r.h / 2 - 1); ctx.lineTo(x + r.w, y + r.h / 2 - 1); } else { ctx.moveTo(x + r.w / 2 - 1, y); ctx.lineTo(x + r.w / 2 - 1, y + r.h); }
+      ctx.stroke();
+      const on = Math.sin(time * 5 + x) > 0;
+      ctx.globalCompositeOperation = 'lighter';
+      for (const [bx, by] of [[x, y], [x + r.w, y], [x, y + r.h], [x + r.w, y + r.h]]) glow('orange', bx, by, on ? 24 : 13, on ? 0.9 : 0.35);
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    }
+    ctx.strokeStyle = PAL.hazard; ctx.lineWidth = 3; strokeSegs(rails, ox, oy, 1);
+    for (const b of map.solids(i, j)) {
+      if (b.kind === 'tank') { if (inView(v, b.cx - b.cr, b.cy - b.cr, b.cr * 2, b.cr * 2, 30)) drawTank(b); }
+      else if (inView(v, b.x, b.y, b.w, b.h, 40)) drawContainer(b);
+    }
+  });
+
+  for (const q of map.padsIn(v.l - 50, v.t - 50, v.r + 50, v.b + 50)) drawPad(q, q.i, q.j, time);
+}
+
+// Cranes hang over the traffic: outlines only, with strong parallax so they read as high up.
+function drawCranes(v, time) {
+  const up = (x, y, h) => [x + (x - cam.x) * h, y + (y - cam.y) * h];
+  const line = (pts, h) => { pts.forEach((p, k) => { const q = up(p[0], p[1], h); if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); };
+  const truss = (x0, y0, x1, y1, w, h) => {
+    const vert = Math.abs(y1 - y0) > Math.abs(x1 - x0), len = vert ? y1 - y0 : x1 - x0, n = Math.round(Math.abs(len) / 34);
+    const at = (t, s) => (vert ? [x0 + s, y0 + len * t] : [x0 + len * t, y0 + s]);
+    line([at(0, -w), at(1, -w), at(1, w), at(0, w), at(0, -w)], h);
+    for (let k = 0; k < n; k++) line([at(k / n, k % 2 ? w : -w), at((k + 1) / n, k % 2 ? -w : w)], h);
+  };
+  const ink = (color) => { ctx.strokeStyle = color; ctx.globalAlpha = 0.07; ctx.lineWidth = 7; ctx.stroke(); ctx.globalAlpha = 0.3; ctx.lineWidth = 1.3; ctx.stroke(); }; // faint, so they never read as walls
+  eachTile(v, 260, (ox, oy, i, j) => {
+    for (const c of HARBOR_CRANES) { // ship-to-shore cranes reaching out over the channel
+      const x = ox + c.x, y = oy + c.y;
+      if (!inView(v, x - 60, y - 60, 120, 420, 120)) continue;
+      ctx.beginPath();
+      truss(x, y - 50, x, y + 330, 13, 0.16);
+      line([[x - 48, y], [x + 48, y], [x + 48, y + 90], [x - 48, y + 90], [x - 48, y]], 0.13);
+      ink(PAL.crane);
+      const t = up(x, y + 190 + Math.sin(time * 0.35 + x) * 110, 0.16);
+      ctx.fillStyle = PAL.crane; ctx.globalAlpha = 0.7; ctx.fillRect(t[0] - 11, t[1] - 7, 22, 14);
+      const tip = up(x, y + 330, 0.16);
+      ctx.globalCompositeOperation = 'lighter'; glow('red', tip[0], tip[1], 20, 0.35 + 0.4 * (Math.sin(time * 3 + x) > 0)); ctx.globalCompositeOperation = 'source-over';
+    }
+    const pz = map.solids(i, j).plaza; // gantry straddling the plaza, standing on its four feet
+    if (pz && inView(v, pz.x - 220, pz.y - 200, 440, 400, 80)) {
+      ctx.beginPath();
+      truss(pz.x - 160, pz.y - 170, pz.x - 160, pz.y + 170, 9, 0.12);
+      truss(pz.x + 160, pz.y - 170, pz.x + 160, pz.y + 170, 9, 0.12);
+      const gy = pz.y + Math.sin(time * 0.25 + i) * 120;
+      truss(pz.x - 190, gy, pz.x + 190, gy, 12, 0.13);
+      ink(PAL.neon[1]);
+    }
+  });
+  ctx.globalAlpha = 1;
+}
+
+function truckStyle(c) {
+  return {
+    body: c.van ? '#101c22' : '#0a1216', glow: c.color, glass: 'rgba(10,30,36,0.95)',
+    extra: (L, Wd) => {
+      if (c.van) { ctx.fillStyle = c.color; ctx.globalAlpha = 0.55; ctx.fillRect(-L * 0.4, -1.5, L * 0.36, 3); return; }
+      // Trailer: a cargo container behind the cab
+      ctx.fillStyle = '#0c181d'; ctx.fillRect(-L / 2 + 1, -Wd / 2 + 1, L * 0.68, Wd - 2);
+      ctx.strokeStyle = c.color; ctx.lineWidth = 1.3; ctx.strokeRect(-L / 2 + 1, -Wd / 2 + 1, L * 0.68, Wd - 2);
+      ctx.globalAlpha = 0.4; ctx.lineWidth = 1; ctx.beginPath();
+      for (let q = -L / 2 + 8; q < L * 0.16; q += 7) { ctx.moveTo(q, -Wd / 2 + 4); ctx.lineTo(q, Wd / 2 - 4); }
+      ctx.stroke();
+    },
+  };
 }
 
 function drawPark(r, pi, pj, time) {
@@ -2129,7 +2835,7 @@ function render(time) {
   ctx.translate(-cam.x, -cam.y);
   const v = viewRect();
 
-  drawCity(v, time);
+  if (map.harbor) drawHarbor(v, time); else drawCity(v, time);
 
   // Skid marks
   ctx.lineCap = 'round';
@@ -2172,11 +2878,14 @@ function render(time) {
 
   // Cars
   const cs = cabStyle();
-  for (const c of cabs) if (onScreen(c.x, c.y, 40)) drawCar(c, cs);
+  for (const c of cabs) if (onScreen(c.x, c.y, 40)) drawCar(c, c.truck ? truckStyle(c) : cs);
   for (const c of cops) if (onScreen(c.x, c.y, 40)) drawCar(c, copStyle(c, time));
   if (player && G.state !== 'start') {
-    if (player.alive) drawCar(player, playerStyle(time));
-    else drawCar(player, { body: '#140810', glow: '#ff4d2e', alpha: 0.8, glass: '#050505' });
+    if (player.sinkT > 0) { // going under: the car shrinks and fades
+      const k = clamp(player.sinkT / SINK_TIME, 0, 1);
+      drawCar({ ...player, len: player.len * k, wid: player.wid * k }, { ...playerStyle(time), alpha: k });
+    } else if (player.alive) drawCar(player, playerStyle(time));
+    else if (!player.sunk) drawCar(player, { body: '#140810', glow: '#ff4d2e', alpha: 0.8, glass: '#050505' });
   }
 
   // Light pass (additive)
@@ -2194,7 +2903,7 @@ function render(time) {
     }
   }
   ctx.globalAlpha = 1;
-  if (player && G.state !== 'start' && player.alive) {
+  if (player && G.state !== 'start' && player.alive && !(player.sinkT > 0)) {
     const p = player, fx = Math.cos(p.a), fy = Math.sin(p.a);
     headlight(p.x + fx * p.len * 0.45, p.y + fy * p.len * 0.45, p.a, 240, 0.42, 0.26);
     glow('red', p.x - fx * p.len * 0.5, p.y - fy * p.len * 0.5, 16, 0.5);
@@ -2247,6 +2956,8 @@ function render(time) {
     ctx.beginPath(); ctx.arc(q.x, q.y, q.size, 0, TAU); ctx.fill();
   }
   ctx.globalAlpha = 1;
+
+  if (map.harbor) drawCranes(v, time);
 
   // Popups
   ctx.font = 'bold 15px "Avenir Next", "Segoe UI", sans-serif';
@@ -2339,5 +3050,5 @@ for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
 requestAnimationFrame(frame);
 
 // Small debug hook for automated checks (harmless in production).
-window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, makeCab, spawnRoadblock, startGame, usePower, gameOver };
+window.__neonHeat = { G, get player() { return player; }, get cops() { return cops; }, get orbs() { return orbs; }, get cabs() { return cabs; }, get popups() { return popups; }, Sound, makeCab, spawnRoadblock, startGame, usePower, gameOver, goToMenu, setDistrict, get map() { return map; }, update };
 })();
