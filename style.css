@@ -208,10 +208,10 @@ button {
 /* ---------- Banner + flash ---------- */
 .banner {
   position: fixed;
-  top: 22%;
+  top: max(22%, calc(122px + env(safe-area-inset-top))); /* always below the HUD */
   left: 0; right: 0;
   text-align: center;
-  font-size: clamp(22px, 5vw, 40px);
+  font-size: clamp(17px, 5vw, 40px);
   font-weight: 800;
   letter-spacing: 0.2em;
   color: var(--yellow);
@@ -434,13 +434,58 @@ button {
 .hint { text-wrap: balance; }
 
 /* Game over on small screens: results left and buttons right when wide, tighter spacing when narrow. */
-@media (max-height: 440px) and (min-aspect-ratio: 13 / 10) {
-  #overScreen .panel { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: row dense; gap: 7px 24px; max-width: 720px; align-items: center; justify-items: center; }
+@media (max-height: 500px) and (min-aspect-ratio: 13 / 10) {
+  #overScreen .panel { display: grid; grid-template-columns: 1fr 1fr; grid-auto-flow: row dense; gap: 6px 24px; max-width: 720px; align-items: center; justify-items: center; }
   #overScreen .panel > * { grid-column: 2; }
-  #overScreen .over-title, #overScreen .reason, #overScreen .stats { grid-column: 1; }
-  #overScreen .stats { grid-row: 3 / span 4; }
+  #overScreen .over-title, #overScreen .reason, #overScreen .stats, #overScreen .career-line { grid-column: 1; }
+  #overScreen .stats { grid-row: 3 / span 3; }
+  #overScreen .career-line { grid-row: 6; }
+  #overScreen .new-best { font-size: 13px; letter-spacing: 0.15em; }
+  #overScreen .over-actions { gap: 8px; }
+  #overScreen .hint { display: none; }
 }
-@media (max-height: 600px) and (max-width: 400px) {
-  #overScreen .panel { gap: 9px; }
-  #overScreen .stats { padding: 10px 16px; gap: 4px; }
+@media (max-height: 345px) and (min-aspect-ratio: 13 / 10) {
+  #overScreen .panel { row-gap: 3px; }
+  #overScreen .over-title { font-size: 28px; }
+  #overScreen .btn { margin-top: 0; padding: 6px 24px; }
+  #overScreen .over-actions { gap: 5px; }
+  #overScreen .over-actions .chip { min-height: 38px; }
 }
+@media (max-height: 680px) and (max-aspect-ratio: 13 / 10) {
+  .screen { padding: 12px; }
+  #startScreen .panel { gap: 8px; }
+  #startScreen .title { font-size: clamp(40px, 10vh, 60px); }
+  #startScreen .btn, #overScreen .btn { padding: 11px 32px; }
+  #startScreen .hint { font-size: 12px; }
+  #overScreen .panel { gap: 7px; }
+  #overScreen .over-title { font-size: 36px; }
+  #overScreen .reason { margin: 0; letter-spacing: 0.12em; }
+  #overScreen .stats { padding: 7px 16px; gap: 2px; }
+  #overScreen .over-actions { gap: 7px; }
+  #overScreen .hint { display: none; }
+}
+@media (max-width: 380px) {
+  .hud { padding-left: calc(10px + env(safe-area-inset-left)); padding-right: calc(60px + env(safe-area-inset-right)); }
+  .hud .label { letter-spacing: 0.12em; }
+  .value { font-size: 17px; }
+  .stars { font-size: 12px; gap: 1px; }
+  .armor { gap: 2px; }
+  .armor span { width: 13px; }
+  .gadget { gap: 4px; padding: 4px 5px; }
+  .banner { letter-spacing: 0.1em; }
+}
+
+/* ---------- First-run control prompts ---------- */
+.coach { position: fixed; left: 0; right: 0; bottom: 17%; z-index: 6; pointer-events: none; text-align: center; font-weight: 800; }
+.coach > div { display: none; justify-content: center; align-items: center; gap: 18px; animation: coach 1s ease-in-out infinite alternate; }
+.coach.steer .c-steer, .coach.power .c-power { display: flex; }
+.coach em { font-style: normal; font-size: 15px; letter-spacing: 0.25em; color: #fff; text-shadow: 0 0 10px var(--cyan); }
+.coach u { text-decoration: none; }
+.coach span, .c-power b { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border: 2px solid var(--cyan); border-radius: 12px; background: rgba(8, 10, 24, 0.8); color: var(--cyan); font-size: 18px; letter-spacing: 0.1em; box-shadow: 0 0 16px rgba(32, 227, 255, 0.5); }
+.coach i { font-style: normal; color: #fff; font-size: 14px; }
+.c-hold { display: none; }
+.coach.touch .c-key { display: none; }
+.coach.touch .c-hold { display: inline; }
+.coach.touch { bottom: calc(134px + env(safe-area-inset-bottom)); }
+.coach.touch .c-steer { justify-content: space-between; padding: 0 12px; gap: 6px; }
+@keyframes coach { to { opacity: 0.55; } }

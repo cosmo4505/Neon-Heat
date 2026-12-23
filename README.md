@@ -3,16 +3,18 @@
 An endless top-down arcade getaway driver in a neon midnight city. Pure HTML5 Canvas, CSS and vanilla JavaScript: no build step, no dependencies.
 
 ## Play
-- **Desktop:** `A`/`D` or `←`/`→` to steer · `Space` fires the power-up · `M` mutes · `Esc`/`P` pauses · `Enter`/`R` restarts · `Esc` returns to the menu after a run
+- **Desktop:** `A`/`D` or `←`/`→` to steer · `Space` fires the power-up · `M` mutes · `Esc`/`P` pauses (so does leaving the tab or window) · `Enter`/`R` restarts · `Esc` returns to the menu after a run
 - **Mobile:** tap the left/right half of the screen to steer · big button fires the power-up
 
 Survive as heat climbs from 1 to 5 stars: faster cruisers, SWAT vans and roadblocks. Score = survival time + wrecked cops + drift bonus.
 
 **Power-ups:** Nitro Ram (2s invulnerable boost that wrecks cops), Oil Slick (spins out chasers), EMP Pulse (stalls nearby cops for 3s). Wrecked cops and glowing street pads drop orbs that refill a charge or swap your gadget.
 
+**First runs:** until Volt is unlocked, each run opens with fewer police for about 30 seconds (`ROOKIE_COPS`) and shows the controls on screen.
+
 **Garage:** every score you bank adds to your career points, which unlock cars. All stats live in `CARS` in `game.js`.
 - **Interceptor** (starter): 3 armor, starts with 2 of 3 charges, balanced.
-- **Volt** (15,000 career points): faster, 2 armor, 4 charges, and a magnet that pulls in a nearby power-up every 7s (it skips orbs you can't use, or that would swap out a loaded power-up).
+- **Volt** (5,000 career points): faster, 2 armor, 4 charges, and a magnet that pulls in a nearby power-up every 7s (it skips orbs you can't use, or that would swap out a loaded power-up).
 - **Enforcer** (75,000 career points): slower and wider, 4 armor, 2 charges at most, a longer but slower Nitro Ram, and it smashes through traffic without damage.
 
 **Districts**
