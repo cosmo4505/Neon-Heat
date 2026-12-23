@@ -644,7 +644,7 @@ const CARS = [
     bars: [0.95, 0.95], perk: 'Magnet grabs a nearby power-up every 7s',
   },
   {
-    id: 'enforcer', name: 'ENFORCER', need: 75000, glow: 'red', color: '#ff3b4e', trim: '#ffe9e0', body: '#1f070b',
+    id: 'enforcer', name: 'ENFORCER', need: 25000, glow: 'red', color: '#ff3b4e', trim: '#ffe9e0', body: '#1f070b',
     armor: 4, charges: 2, maxCharges: 2, speed: 242, corner: 182, accel: 290, turn: 4.4, response: 10, nitro: 2.5, nitroMax: 390, // rams for longer, but gains no more ground than the others
     r: 13, len: 38, wid: 22, mass: 1.6, smash: true,
     bars: [0.55, 0.65], perk: 'Smashes through traffic · Longer Nitro Ram',

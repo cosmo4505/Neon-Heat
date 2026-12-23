@@ -15,7 +15,7 @@ Survive as heat climbs from 1 to 5 stars: faster cruisers, SWAT vans and roadblo
 **Garage:** every score you bank adds to your career points, which unlock cars. All stats live in `CARS` in `game.js`.
 - **Interceptor** (starter): 3 armor, starts with 2 of 3 charges, balanced.
 - **Volt** (5,000 career points): faster, 2 armor, 4 charges, and a magnet that pulls in a nearby power-up every 7s (it skips orbs you can't use, or that would swap out a loaded power-up).
-- **Enforcer** (75,000 career points): slower and wider, 4 armor, 2 charges at most, a longer but slower Nitro Ram, and it smashes through traffic without damage.
+- **Enforcer** (25,000 career points): slower and wider, 4 armor, 2 charges at most, a longer but slower Nitro Ram, and it smashes through traffic without damage.
 
 **Districts**
 - **Midtown:** a street grid of avenues, blocks and park plazas with yellow cabs.
