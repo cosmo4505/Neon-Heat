@@ -885,8 +885,9 @@ const Sound = {
     this.surfGain.gain.setTargetAtTime((o.surf || 0) * (0.075 + 0.045 * Math.sin(o.time * 0.7)), t, 0.4);
     this.scrFilter.frequency.setTargetAtTime(1700 + o.drift * 900, t, 0.05);
   },
+  hush: false, // on the game over screen, so the scene behind it stays silent
   burst(dur, type, f0, f1, vol) {
-    const c = this.ctx; if (!c) return;
+    const c = this.ctx; if (!c || this.hush) return;
     const t = c.currentTime;
     const s = c.createBufferSource(); s.buffer = this.noise;
     const f = c.createBiquadFilter(); f.type = type;
@@ -897,7 +898,7 @@ const Sound = {
     s.start(t, Math.random()); s.stop(t + dur + 0.05);
   },
   tone(type, f0, f1, dur, vol, delay = 0) {
-    const c = this.ctx; if (!c) return;
+    const c = this.ctx; if (!c || this.hush) return;
     const t = c.currentTime + delay;
     const o = c.createOscillator(); o.type = type;
     o.frequency.setValueAtTime(f0, t);
@@ -1322,7 +1323,7 @@ function goToMenu() {
   setDistrict(districtIdx);
   player.alive = false;
   for (let k = 0; k < 10; k++) spawnCab(cam.x, cam.y, true);
-  G.state = 'start';
+  G.state = 'start'; Sound.hush = false;
   Sound.update({ speed: 0, nitro: false, active: false, heat: 1, time: 0, siren: 0, drift: 0 });
   ui.pauseBtn.classList.add('hidden');
   ui.over.classList.add('hidden'); ui.hud.classList.add('hidden'); ui.power.classList.add('hidden');
@@ -1352,6 +1353,7 @@ function startGame() {
   if (G.state === 'over') Poki.between(beginRun); else beginRun();
 }
 function beginRun() {
+  Sound.hush = false;
   Sound.init();
   if (D !== DISTRICTS[districtIdx]) setDistrict(districtIdx);
   resetRun();
@@ -1536,7 +1538,7 @@ function gameOver(reason) {
 }
 
 function showGameOver() {
-  G.overShown = true;
+  G.overShown = true; Sound.hush = true;
   const score = Math.floor(G.score);
   const car = player.car, isBest = score > loadBest(D, car);
   if (isBest) saveBest(D, car, score);
@@ -2767,8 +2769,8 @@ function update(dt) {
   for (const c of cops) if (!c.wrecked) nearest = Math.min(nearest, Math.hypot(c.x - p.x, c.y - p.y));
   Sound.update({
     speed: p.alive ? speed : 0, nitro, active: p.alive, heat: G.heat, time: G.time,
-    siren: clamp(1 - (nearest - 120) / 900, 0, 1) * (p.alive ? 1 : 0.4),
-    sand: onSand(p), surf: map.vice ? clamp(1.15 - (map.shore(p.y) - p.x) / 2400, 0.1, 1) : 0,
+    siren: clamp(1 - (nearest - 120) / 900, 0, 1) * (p.alive ? 1 : 0), // the run is over: nothing left humming
+    sand: p.alive && onSand(p), surf: map.vice && p.alive ? clamp(1.15 - (map.shore(p.y) - p.x) / 2400, 0.1, 1) : 0,
     drift: p.alive ? clamp((p.slip - 0.2) * 2.4, 0, 1) * clamp(speed / 220, 0, 1) : 0,
   });
 
